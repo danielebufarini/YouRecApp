@@ -14,7 +14,6 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import time
 
 import av
 import cv2
@@ -255,10 +254,8 @@ def main():
     engine = Neural(a.model_directory, a.checkpoint, a.noise, a.ensemble) if a.engine == 'neural' else Classical(a.noise) if a.engine == 'classical' else lambda i, f, m: f[m][1]
     records, encoder, stream = [], None, None
     lifted = {}
-    started = time.time()
     radius = 4 if a.engine == 'classical' else 2
     for index, frames, middle in window_frames(a.source, a.start, a.duration, radius):
-        before = time.time()
         if a.pre_lift:
             for n, (pts, rgb) in enumerate(frames):
                 key = index + n - middle
@@ -275,7 +272,7 @@ def main():
         if a.still:
             from PIL import Image
             Image.fromarray(np.uint8(np.round(restored * 255))).save(a.destination)
-            records.append({'sourceTime': pts, 'seconds': time.time() - before})
+            records.append({'sourceTime': pts})
             break
         if encoder is None:
             encoder = av.open(str(a.destination), 'w')
@@ -296,9 +293,9 @@ def main():
         frame.time_base = Fraction(1, 240000)
         for packet in stream.encode(frame):
             encoder.mux(packet)
-        records.append({'sourceTime': pts, 'seconds': time.time() - before})
+        records.append({'sourceTime': pts})
         if len(records) % 30 == 0:
-            print(json.dumps({'engine': a.engine, 'frames': len(records), 'sourceTime': pts, 'elapsed': time.time() - started}), flush=True)
+            print(json.dumps({'engine': a.engine, 'frames': len(records), 'sourceTime': pts}), flush=True)
     if encoder:
         for packet in stream.encode():
             encoder.mux(packet)
@@ -308,7 +305,7 @@ def main():
     report = {'engine': a.engine, 'source': str(a.source), 'sourceStart': a.start,
               'requestedDuration': a.duration, 'stops': a.stops, 'noiseCodeValues': a.noise, 'preLift': a.pre_lift,
               'ensemble': a.ensemble, 'chromaCleanup': a.chroma_cleanup,
-              'seconds': time.time() - started, 'frames': records, 'audio': 'not included in intermediate'}
+              'frames': records, 'audio': 'not included in intermediate'}
     if a.checkpoint:
         report['checkpointSHA256'] = hashlib.sha256(a.checkpoint.read_bytes()).hexdigest()
     a.destination.with_suffix(a.destination.suffix + '.json').write_text(json.dumps(report, indent=2) + '\n')

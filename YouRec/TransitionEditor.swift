@@ -570,13 +570,12 @@ private final class TransitionFramingView: UIView {
             workspace.pause()
             var candidate = project; candidate.commit(workspace.state()); try candidate.validate()
             let output = folder.appendingPathComponent("export-" + UUID().uuidString + ".mp4")
-            let began = Date()
             _ = try await MediaRenderer.render(project: candidate, folder: folder, destination: output) { _ in }
             let asset = AVURLAsset(url: output), actualDuration = try await asset.load(.duration).seconds
             try check(abs(actualDuration - candidate.edit.duration) < 0.04, "Export length disagrees with timeline")
             let video = try await asset.loadTracks(withMediaType: .video).first!
             report["hdr"] = try await video.load(.formatDescriptions).contains { VideoColor.isHDR($0) }
-            report["exportSeconds"] = Date().timeIntervalSince(began); report["duration"] = actualDuration
+            report["duration"] = actualDuration
             let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true
             let frame = try await generator.image(at: CMTime(seconds: candidate.edit.layout.joins[1].time, preferredTimescale: 60000)).image
             try UIImage(cgImage: frame).pngData()?.write(to: folder.appendingPathComponent("frame.png"))
@@ -600,7 +599,7 @@ private final class TransitionFramingView: UIView {
                 var edited = project.edit.settingTransition(settings, at: 1)
                 if style == .whip || style == .defocus { edited.outputSize = CGSize(width: 3840, height: 2160) }
                 var rendered = project; rendered.commit(edited)
-                let destination = folder.appendingPathComponent("expanded-\(style.rawValue).mp4"), start = Date()
+                let destination = folder.appendingPathComponent("expanded-\(style.rawValue).mp4")
                 _ = try await MediaRenderer.render(project: rendered, folder: folder, destination: destination) { _ in }
                 let result = AVURLAsset(url: destination), length = try await result.load(.duration).seconds
                 let track = try await result.loadTracks(withMediaType: .video).first!
@@ -609,7 +608,7 @@ private final class TransitionFramingView: UIView {
                 let images = AVAssetImageGenerator(asset: result)
                 let frame = try await images.image(at: CMTime(seconds: rendered.edit.layout.joins[1].time, preferredTimescale: 60000)).image
                 try UIImage(cgImage: frame).pngData()?.write(to: folder.appendingPathComponent("expanded-\(style.rawValue).png"))
-                expanded.append(["style": style.rawValue, "duration": length, "hdr": hdr, "exportSeconds": Date().timeIntervalSince(start), "width": frame.width, "height": frame.height])
+                expanded.append(["style": style.rawValue, "duration": length, "hdr": hdr, "width": frame.width, "height": frame.height])
                 report["expanded"] = expanded
                 try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: folder.appendingPathComponent("progress.json"), options: .atomic)
             }

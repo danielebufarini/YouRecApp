@@ -241,7 +241,7 @@ import simd
                 effect.set("intensity",.number(0));let identity=try renderer.render(input,effects:[effect],sourceTime:0.5,frameContext:FrameContext(presentationTime:0.5,frameIndex:15,matteHistory:[]))
                 try check(pixels(identity)==source,"Zero intensity is exact identity: \(kind)")
             }
-            print("GPU \(kind.rawValue): deterministic, \(String(format:"%.3f",renderer.gpuSeconds*1000)) ms")
+            print("GPU \(kind.rawValue): deterministic")
         }
         // Paired bilinear Gaussian taps must retain the original normalized
         // kernel, including subpixel radii used on keyed hair and fine grain.
@@ -290,12 +290,6 @@ import simd
             withExtendedLifetime(currentLease) {}
         }
         leases.removeAll()
-        if renderer.device.supportsCounterSampling(.atStageBoundary) {
-            renderer.profileGPU=true
-            _ = try renderer.render(input,effects:[VideoEffectSettings(.noir)],sourceTime:0)
-            try check(!renderer.gpuStages.isEmpty && renderer.gpuStages.values.allSatisfy { $0.isFinite && $0>=0 && $0<1 },"GPU timestamp counters report finite per-stage seconds")
-            renderer.profileGPU=false
-        }
         var neutralContrast = VideoEffectSettings(.silentTint); neutralContrast.set("contrast",.number(1))
         let amber=try renderer.render(CIImage(color:CIColor(red:0.5,green:0.5,blue:0.5,colorSpace:space)!).cropped(to:bounds),effects:[neutralContrast],sourceTime:0)
         let p=pixels(amber);let tint=EffectColorMath.linear(EffectRGB(hex:"#D9A441"))

@@ -461,7 +461,7 @@ struct ContentView: View {
             }
             else if phase == .active && screen == 0 && startupRecoveryComplete {
                 #if DEBUG
-                if CommandLine.arguments.contains("--video-effects-depth-only") || CommandLine.arguments.contains("--video-effects-cinematic-only") || CommandLine.arguments.contains("--video-effects-depth-import-only") || CommandLine.arguments.contains("--video-effects-matting-only") {return}
+                if CommandLine.arguments.contains("--video-effects-cinematic-only") || CommandLine.arguments.contains("--video-effects-depth-import-only") || CommandLine.arguments.contains("--video-effects-matting-only") {return}
                 if CommandLine.arguments.contains("--editor-preview") || CommandLine.arguments.contains("--layout-preview") { return }
                 #endif
                 camera.prepare()

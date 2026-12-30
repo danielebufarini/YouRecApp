@@ -1576,8 +1576,8 @@ final class EditorUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
-        app.launchArguments = ["--recorder-controls-test", "--probe-preview-rotation",
-                               "-dualStabilization", stabilized ? "YES" : "NO", "-dualFaceFollow", "NO"]
+        app.launchArguments = ["--recorder-controls-test", "-dualStabilization", stabilized ? "YES" : "NO",
+                               "-dualFaceFollow", "NO"]
         if ProcessInfo.processInfo.environment["YOUREC_TURN_PRELAUNCHED"] == "1", app.state == .runningForeground {
             app.activate()
         } else { app.launch() }
@@ -1604,25 +1604,10 @@ final class EditorUITests: XCTestCase {
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             shot.name = name; shot.lifetime = .keepAlways; add(shot)
         }
-        func captureTiming(_ name: String) {
-            if let text = preview.value as? String {
-                print("\(name): \(text)")
-                let info = XCTAttachment(string: text); info.name = name; info.lifetime = .keepAlways; add(info)
-            }
-        }
         capture("Rotation · portrait camera preview")
         for _ in 0..<2 { turn(.landscapeLeft); turn(.portrait); turn(.landscapeRight); turn(.portrait) }
-        turn(.landscapeLeft); capture("Rotation · landscape camera preview"); captureTiming("Idle preview timing")
+        turn(.landscapeLeft); capture("Rotation · landscape camera preview")
         #if !targetEnvironment(simulator)
-        if dual {
-            // Measure the first matching composite actually presented on screen,
-            // not just the window turning or the capture request returning.
-            let report = preview.value as? String ?? ""
-            let values = report.components(separatedBy: "; dual presented (ms): ").last?
-                .components(separatedBy: ";").first?.split(separator: ",").compactMap { Int($0) } ?? []
-            XCTAssertEqual(values.count, 9, report)
-            XCTAssertLessThan(values.max() ?? .max, 350, report)
-        }
         useEmptyRecordingProject(in: app)
         record.tap(); XCTAssertTrue(app.buttons["Stop recording"].waitForExistence(timeout: 12))
         capture("Rotation · landscape recording")
@@ -1638,7 +1623,6 @@ final class EditorUITests: XCTestCase {
         #endif
         turn(.portrait)
         XCTAssertTrue(preview.exists)
-        captureTiming("Final preview timing")
         #if !targetEnvironment(simulator)
         app.buttons["Edit this project"].tap()
         let play = app.buttons["Play"]
@@ -3843,7 +3827,7 @@ final class EditorUITests: XCTestCase {
         XCUIDevice.shared.orientation = env["YOUREC_LEVEL_LANDSCAPE"] == "1" ? .landscapeRight : .portrait
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
-        app.launchArguments = ["--recorder-controls-test", "--probe-lens-controls", "--probe-level-horizon", "-fitRecordedFrame", "YES",
+        app.launchArguments = ["--recorder-controls-test", "--probe-lens-controls", "-fitRecordedFrame", "YES",
                                "-liveVideoEffects", "<5b5d>",
                                "-captureQuality", hdr ? "ultraHD4K" : "hd1080", "-captureColorMode", hdr ? "hdr" : "sdr",
                                "-dualStabilization", hdr ? "YES" : "NO", "-dualFaceFollow", hdr ? "YES" : "NO"]

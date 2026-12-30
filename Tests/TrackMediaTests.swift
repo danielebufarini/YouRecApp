@@ -13,9 +13,7 @@ func cutRebuildTests(root: URL) async throws {
     }
     try require(project.edit.timeline.video.count == 48 && project.edit.timeline.audio.count == 48, "Fixture has 48 linked pieces")
     for _ in 0..<3 {
-        let start = ContinuousClock.now
         let media = try await SourceMediaCache.shared.prepared(project: project, folder: root, effectPreparation: .cached) { _ in }
-        print("48-piece preview rebuild: \(start.duration(to: .now))")
         try require(abs(media.media.composition.duration.seconds - 4) < 0.001, "Cuts preserve playback duration")
         try require(media.media.composition.tracks(withMediaType: .video).count == 1 &&
                     media.media.composition.tracks(withMediaType: .audio).count == 1, "Cuts retain picture and sound")

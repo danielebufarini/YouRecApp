@@ -69,9 +69,7 @@ func nightFixTests(root base:URL) async throws {
     try project.validate()
     let cacheBefore=try await NightFixCache.shared.plan(url:source,folder:root,clip:edit.clips[0],hdr:false,preparation:.cached,progress:{_ in})
     try require(cacheBefore?.pending==true,"Missing cache is explicitly provisional")
-    let begin=Date()
     let full=try await NightFixCache.shared.plan(url:source,folder:root,clip:edit.clips[0],hdr:false,preparation:.final,progress:{_ in})!
-    print("Fusion seconds",Date().timeIntervalSince(begin))
     try require(!full.pending && full.index.times==index.times,"Final preparation covers requested frames without changing timestamps")
     var mediumClip=edit.clips[0];mediumClip.videoEffects![0].set("mode",.choice("Medium"))
     let medium=try await NightFixCache.shared.plan(url:source,folder:root,clip:mediumClip,hdr:false,preparation:.final,progress:{_ in})!

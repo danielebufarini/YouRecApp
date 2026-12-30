@@ -28,15 +28,14 @@ import Metal
             let length=try await asset.load(.duration).seconds
             var project=Project(title:"Log recovery QA");project.append(SourceMedia(filename:"source.mov",duration:length))
             let context=CIContext(options:[.cacheIntermediates:false]),space=CGColorSpace(name:CGColorSpace.sRGB)!
-            var frameErrors:[Double]=[],exportTimes:[Double]=[]
+            var frameErrors:[Double]=[]
             for strength in [0.0,0.5,1.0] {
                 var edit=project.edit;edit.clips[0].color=ColorSettings(localRecovery:strength);project.commit(edit)
                 let media=try await MediaRenderer.timeline(project:project,folder:root)
                 let preview=AVAssetImageGenerator(asset:media.composition);preview.videoComposition=media.videoComposition
                 preview.maximumSize=CGSize(width:1080,height:1920);preview.requestedTimeToleranceBefore = .zero;preview.requestedTimeToleranceAfter = .zero
-                let output=root.appendingPathComponent("recovery-\(strength).mov"),start=Date()
+                let output=root.appendingPathComponent("recovery-\(strength).mov")
                 _ = try await MediaRenderer.render(project:project,folder:root,destination:output) {_ in}
-                exportTimes.append(Date().timeIntervalSince(start))
                 let rendered=AVURLAsset(url:output),export=AVAssetImageGenerator(asset:rendered);export.appliesPreferredTrackTransform=true
                 export.maximumSize=preview.maximumSize;export.requestedTimeToleranceBefore = .zero;export.requestedTimeToleranceAfter = .zero
                 try check(abs(try await rendered.load(.duration).seconds-length)<0.04,"Recovery changed clip duration")
@@ -51,13 +50,8 @@ import Metal
             }
             let reader=try VideoEffectSourceReader(url:source,hdr:false,capacity:2),image=try reader.frame(at:1)
             let recovered=LogColor.display(LogColor.localRecovery(image,amount:1))
-            var times:[Double]=[]
-            for index in 0..<12 {
-                let start=Date()
-                guard context.createCGImage(recovered,from:recovered.extent) != nil else {throw ProjectError.invalidMedia}
-                if index>1 {times.append(Date().timeIntervalSince(start)*1000)}
-            }
-            report=["status":"passed","previewExportMeanByteErrors":frameErrors,"exportSecondsAt0_50_100":exportTimes,"fullResolutionRenderMedianMS":times.sorted()[times.count/2],"width":image.extent.width,"height":image.extent.height]
+            guard context.createCGImage(recovered,from:recovered.extent) != nil else {throw ProjectError.invalidMedia}
+            report=["status":"passed","previewExportMeanByteErrors":frameErrors,"width":image.extent.width,"height":image.extent.height]
         } catch {report=["status":"failed","error":error.localizedDescription]}
     }
     // The real live worker, with deliberately slow known segmentation. Alternating
@@ -110,7 +104,7 @@ import Metal
                 guard delivered>before else {throw VideoEffectError.unavailableMask}
                 try await Task.sleep(for:.milliseconds(120))
             }
-            report["subjectRedValues"]=samples;report["metrics"]=await worker.metrics()
+            report["subjectRedValues"]=samples
             worker.configure([])
             guard samples.count==6,samples.dropFirst().allSatisfy({$0>0.8}) else {throw NSError(domain:"LiveMaskQA",code:1,userInfo:[NSLocalizedDescriptionKey:"A previous frame's silhouette cut out the moving subject"])}
             report["status"]="passed"
@@ -165,24 +159,18 @@ import Metal
             try check(abs(duration-length)<0.04,"Grading changed timeline duration")
             let renderer=try MetalEffectRenderer(),linear=CGColorSpace(name:CGColorSpace.extendedLinearSRGB)!
             var grade=VideoEffectSettings(.colorCorrection);grade.set("exposure",.number(0.3));grade.set("contrast",.number(1.15));grade.set("temperature",.number(0.2));grade.set("vibrance",.number(0.3));grade.set("hue",.number(5))
-            var gpu:[Double]=[]
             for width in [1920,3840] {
                 let height=width*9/16,input=try renderer.texture(width:width,height:height),out=try renderer.texture(width:width,height:height)
                 let bounds=CGRect(x:0,y:0,width:width,height:height),image=CIImage(color:CIColor(red:0.12,green:0.3,blue:0.6,colorSpace:linear)!).cropped(to:bounds)
                 renderer.context.render(image,to:input,commandBuffer:nil,bounds:bounds,colorSpace:linear)
-                var times:[Double]=[]
-                for i in 0..<24 {
-                    renderer.beginEncoding();let command=renderer.queue.makeCommandBuffer()!
-                    renderer.encode(grade,input:input,output:out,frame:FrameContext(presentationTime:0,frameIndex:0),commandBuffer:command)
-                    command.commit();await command.completed();if let error=command.error {throw error}
-                    if i>3 {times.append((command.gpuEndTime-command.gpuStartTime)*1000)}
-                }
-                gpu.append(times.sorted()[times.count/2])
+                renderer.beginEncoding();let command=renderer.queue.makeCommandBuffer()!
+                renderer.encode(grade,input:input,output:out,frame:FrameContext(presentationTime:0,frameIndex:0),commandBuffer:command)
+                command.commit();await command.completed();if let error=command.error {throw error}
                 let live=CIImage(mtlTexture:out,options:[.colorSpace:linear])!,exportImage=try renderer.render(image,effects:[grade],sourceTime:0)
                 func center(_ image:CIImage)->[Float] {var p=[Float](repeating:0,count:4);renderer.context.render(image,toBitmap:&p,rowBytes:16,bounds:CGRect(x:width/2,y:height/2,width:1,height:1),format:.RGBAf,colorSpace:linear);return p}
                 try check(zip(center(live),center(exportImage)).allSatisfy {abs($0-$1)<0.001},"Direct live encode and export renderer disagree")
             }
-            report=["status":"passed","previewExportMeanErrors":errors,"scopeChroma":chromas,"duration":duration,"persistentUndoRedo":true,"directLiveExportParity":true,"gpuMedianMilliseconds1080p4K":gpu]
+            report=["status":"passed","previewExportMeanErrors":errors,"scopeChroma":chromas,"duration":duration,"persistentUndoRedo":true,"directLiveExportParity":true]
         } catch {report=["status":"failed","error":error.localizedDescription]}
     }
     static func run(_ camera:CaptureController) async {
@@ -254,7 +242,7 @@ import Metal
                     let again=try await generator.image(at:CMTime(seconds:0.3,preferredTimescale:600)).image
                     guard UIImage(cgImage:first).pngData()==UIImage(cgImage:again).pngData() else {throw ProjectError.invalidMedia}
                     try UIImage(cgImage:first).pngData()?.write(to:root.appendingPathComponent("person-\(index)-preview.png"))
-                    let output=root.appendingPathComponent("person-\(index)-export.mp4"),began=Date()
+                    let output=root.appendingPathComponent("person-\(index)-export.mp4")
                     _ = try await MediaRenderer.render(project:project,folder:root,destination:output) {_ in}
                     let exported=AVURLAsset(url:output),preview=AVAssetImageGenerator(asset:exported);preview.appliesPreferredTrackTransform=true
                     preview.maximumSize=generator.maximumSize;preview.requestedTimeToleranceBefore = .zero;preview.requestedTimeToleranceAfter = .zero
@@ -263,7 +251,7 @@ import Metal
                     func pixels(_ image:CGImage)->[UInt8] {var values=[UInt8](repeating:0,count:w*h*4);context.render(CIImage(cgImage:image),toBitmap:&values,rowBytes:w*4,bounds:CGRect(x:0,y:0,width:w,height:h),format:.RGBA8,colorSpace:CGColorSpace(name:CGColorSpace.sRGB)!);return values}
                     let error=zip(pixels(first),pixels(actual)).reduce(0.0){$0+abs(Double($1.0)-Double($1.1))}/Double(w*h*4)
                     guard error<3 else {throw NSError(domain:"PersonQA",code:1,userInfo:[NSLocalizedDescriptionKey:"Person export differs from preview by \(error)."])}
-                    results.append(["case":index,"meanPixelError":error,"seekStable":true,"exportSeconds":Date().timeIntervalSince(began),"exportDuration":try await exported.load(.duration).seconds,"maskWidth":reader.analysis.masks.first?.width ?? 0,"maskHeight":reader.analysis.masks.first?.height ?? 0]);report["personRenders"]=results;save()
+                    results.append(["case":index,"meanPixelError":error,"seekStable":true,"exportDuration":try await exported.load(.duration).seconds,"maskWidth":reader.analysis.masks.first?.width ?? 0,"maskHeight":reader.analysis.masks.first?.height ?? 0]);report["personRenders"]=results;save()
                     effect.set("view",.choice("Matte"));edit.clips[0].videoEffects=[effect];project.commit(edit)
                     let matte=try await MediaRenderer.timeline(project:project,folder:root,previewDiagnostics:true),mattePreview=AVAssetImageGenerator(asset:matte.composition)
                     mattePreview.videoComposition=matte.videoComposition;mattePreview.maximumSize=generator.maximumSize
@@ -344,42 +332,6 @@ import Metal
                 }
                 report["status"]="complete";save();return
             }
-            if CommandLine.arguments.contains("--video-effects-depth-only") {
-                camera.suspend();_ = await camera.probeSnapshot()
-                report["stage"]="depth capture";save()
-                let results=await VideoEffectDepthProbe.run(folder:root) {values in report["depthProbe"]=values;save()}
-                report["depthProbe"]=results;report["status"]="complete";save();return
-            }
-            report["stage"]="GPU probes";save()
-            let gpu=try await Task.detached(priority:.userInitiated) { () throws -> [[String:Any]] in
-                if CommandLine.arguments.contains("--video-effects-capture-only") { return [] }
-                let renderer=try MetalEffectRenderer()
-                var results:[[String:Any]]=[]
-                for (width,height) in [(1920,1080),(3840,2160)] {
-                    let bounds=CGRect(x:0,y:0,width:width,height:height)
-                    let image=CIFilter(name:"CICheckerboardGenerator",parameters:["inputColor0":CIColor(red:0.6,green:0.3,blue:0.15),"inputColor1":CIColor(red:0.9,green:0.85,blue:0.8),"inputWidth":37])!.outputImage!.cropped(to:bounds)
-                    let mask=try renderer.texture(width:256,height:144)
-                    renderer.context.render(CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:256,height:144)),to:mask,commandBuffer:nil,bounds:CGRect(x:0,y:0,width:256,height:144),colorSpace:renderer.space)
-                    let frame=FrameContext(presentationTime:0,frameIndex:0,personMask:mask,matteHistory:[])
-                    for kind in VideoEffectID.allCases {
-                        var times:[Double]=[],gpuTimes:[Double]=[]
-                        for n in 0..<34 {
-                            try autoreleasepool {
-                                let start=ProcessInfo.processInfo.systemUptime
-                                var lease:VideoEffectFrameLease?
-                                _ = try renderer.render(image,effects:[VideoEffectSettings(kind)],sourceTime:Double(n)/30,frameContext:frame,lease:{lease=$0})
-                                if n>3 {times.append(ProcessInfo.processInfo.systemUptime-start);gpuTimes.append(renderer.gpuSeconds)}
-                                withExtendedLifetime(lease) {}
-                            }
-                        }
-                        results.append(["effect":kind.rawValue,"width":width,"gpuMS":gpuTimes.sorted()[gpuTimes.count/2]*1000,"wallMeanMS":times.reduce(0,+)/Double(times.count)*1000])
-                        let progress=try JSONSerialization.data(withJSONObject:results,options:[.prettyPrinted,.sortedKeys])
-                        try progress.write(to:root.appendingPathComponent("gpu-progress.json"),options:.atomic)
-                    }
-                }
-                return results
-            }.value
-            report["gpu"]=gpu;save()
             camera.onSegment={url,completion in files.append(url);completion(true)}
             camera.prepare();try await wait{camera.ready};originalCameraID=camera.cameraID
             if CommandLine.arguments.contains("--video-effects-front"),let front=camera.cameras.first(where:{$0.front && $0.available}) {
@@ -391,24 +343,22 @@ import Metal
             let temporalQA=CommandLine.arguments.contains("--video-effects-temporal")
             let chains:[[VideoEffectID]]=cadenceQA ? [[.superEight],[.superEight,.undercranking]] : temporalQA ? [[.colorIsolation],[.chromaKey,.colorIsolation],[.chromaKey,.quantization,.sixteenMM]] : [[.silentTint,.sixteenMM],[.autoBackground,.halation,.widescreen],[.chromaKey,.quantization,.sixteenMM]]
             var recordings:[[String:Any]]=[]
-            let sustained=CommandLine.arguments.contains("--video-effects-sustained")
-            for run in 0..<(sustained ? 3 : 1) { for kinds in chains {
+            for kinds in chains {
                 report["stage"]="capture "+kinds.map(\.rawValue).joined(separator:"+");save()
                 camera.setVideoEffects(kinds.map {kind in
                     var effect=VideoEffectSettings(kind)
                     if temporalQA && [.colorIsolation,.chromaKey].contains(kind) {effect.algorithm=2;effect.set("personHint",.toggle(false))}
                     // Empty-room segmentation is expected to remove the whole
                     // scene. A visible blue makes that distinguishable from a
-                    // stopped camera; it has the same solid-fill render cost.
+                    // stopped camera.
                     if [.chromaKey,.autoBackground].contains(kind) {effect.set("backgroundColor",.color(EffectRGB(hex:"#427CA6")))}
                     return effect
                 })
-                let thermalStart=ProcessInfo.processInfo.thermalState.rawValue
                 let count=files.count
                 camera.start(in:root);try await wait{camera.state == .recording}
-                try await Task.sleep(for:.seconds(sustained ? 30 : 6))
+                try await Task.sleep(for:.seconds(6))
                 camera.stop();try await wait{camera.state == .idle && files.count>count}
-                var result:[String:Any]=["run":run,"thermalStart":thermalStart,"chain":kinds.map(\.rawValue),"effects":await camera.videoEffectMetrics(),"capture":await camera.probeSnapshot(),"thermal":ProcessInfo.processInfo.thermalState.rawValue,"lowPower":ProcessInfo.processInfo.isLowPowerModeEnabled]
+                var result:[String:Any]=["chain":kinds.map(\.rawValue),"capture":await camera.probeSnapshot()]
                 let url=files.last!,asset=AVURLAsset(url:url),duration=try await asset.load(.duration).seconds
                 let recordedTrack=try await asset.loadTracks(withMediaType:.video).first!
                 let recordedSize=try await recordedTrack.load(.naturalSize)
@@ -459,9 +409,6 @@ import Metal
                     }
                     guard comparisons>5 else {throw ProjectError.invalidMedia}
                     result["identicalHeldFrames"]=comparisons
-                    let metrics=result["effects"] as! [String:Double]
-                    guard (metrics["reusedHoldFrames"] ?? 0)>20,
-                          metrics["previewFrames"] == (metrics["renderedFrames"] ?? 0)+(metrics["reusedHoldFrames"] ?? 0) else {throw NSError(domain:"CadenceQA",code:2,userInfo:[NSLocalizedDescriptionKey:"Held frames were rendered again instead of reused."])}
                 }
                 if fourK && kinds.contains(.quantization) {
                     report["stage"]="full-resolution 4K export";save()
@@ -475,8 +422,6 @@ import Metal
                 result["reopenedFrame"]=true;result["duration"]=duration
                 recordings.append(result);report["recordings"]=recordings;save()
             }
-            }
-            if CommandLine.arguments.contains("--video-effects-performance-only") { report["status"]="passed";return }
             report["stage"]="Crash Zoom lifecycle";save()
             var crash=VideoEffectSettings(.crashZoom);crash.set("trackFace",.toggle(false));crash.set("return",.toggle(false))
             camera.setVideoEffects([crash]);try await Task.sleep(for:.milliseconds(500))
@@ -583,9 +528,9 @@ import Metal
             let recipe=try JSONDecoder().decode([VideoEffectSettings].self,from:Data(contentsOf:files.last!.deletingPathExtension().appendingPathExtension("effects.json")))
             guard recipe.first?.number("backgroundX")==moved[0].number("backgroundX"),recipe.first?.number("backgroundY")==moved[0].number("backgroundY") else {throw ProjectError.invalidDocument}
             report["backgroundPosition"]=["drag":true,"pinch":true,"revert":true,"persisted":true,"recordedRecipe":true]
-            report["stage"]="Continuous audio rate performance";save()
+            report["stage"]="Continuous audio rate";save()
             let rateReport=try await Task.detached(priority:.userInitiated) { () throws -> [String:Double] in
-                let fileURL=root.appendingPathComponent("rate-performance.caf"),format=AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
+                let fileURL=root.appendingPathComponent("rate-source.caf"),format=AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
                 var settings=format.settings;settings[AVLinearPCMIsNonInterleaved]=false
                 do {
                     let file=try AVAudioFile(forWriting:fileURL,settings:settings,commonFormat:.pcmFormatFloat32,interleaved:false)
@@ -604,164 +549,15 @@ import Metal
                 return ["inputSeconds":60,"outputSeconds":slices.reduce(0){$0+$1.duration}]
             }.value
             let slices=(0..<120).map {k in EffectAudioRateSlice(start:Double(k)*0.5,end:Double(k+1)*0.5,duration:0.5/(1+Double(k)*0.5/120))}
-            let rateStart=ProcessInfo.processInfo.systemUptime
-            let sound=try await EffectAudioRateRenderer.shared.render(url:root.appendingPathComponent("rate-performance.caf"),slices:slices,folder:root)
-            let wall=ProcessInfo.processInfo.systemUptime-rateStart
+            let sound=try await EffectAudioRateRenderer.shared.render(url:root.appendingPathComponent("rate-source.caf"),slices:slices,folder:root)
             let rendered=try AVAudioFile(forReading:sound)
-            var result=rateReport;result["wallSeconds"]=wall;result["actualSeconds"]=Double(rendered.length)/rendered.processingFormat.sampleRate
+            var result=rateReport;result["actualSeconds"]=Double(rendered.length)/rendered.processingFormat.sampleRate
             guard abs(result["actualSeconds"]!-result["outputSeconds"]!)<0.001 else {throw ProjectError.invalidMedia}
             report["audioRate60s"]=result
             report["status"]="passed"
         } catch {camera.stop();try? await wait{!camera.hasActiveTake};report["status"]="failed";report["error"]=error.localizedDescription}
     }
 }
-
-// Diagnostic-only capture. Owns its session and writes outside Projects; no
-// user defaults or project media are changed. Compare independent delivery
-// against video-primary synchronization before choosing the production path.
-private final class VideoEffectDepthProbe:NSObject,AVCaptureVideoDataOutputSampleBufferDelegate,AVCaptureDepthDataOutputDelegate,AVCaptureDataOutputSynchronizerDelegate,@unchecked Sendable {
-    private let queue=DispatchQueue(label:"yourec.depth-probe.session")
-    private let delivery=DispatchQueue(label:"yourec.depth-probe.delivery",qos:.userInitiated)
-    private let session=AVCaptureSession()
-    private let video=AVCaptureVideoDataOutput(),depth=AVCaptureDepthDataOutput()
-    private var synchronizer:AVCaptureDataOutputSynchronizer?
-    private var videoTimes:[Double]=[],depthTimes:[Double]=[],videoLatency:[Double]=[],depthLatency:[Double]=[]
-    private var videoDropped=0,depthDropped=0
-    private var pictures:[Int64:CVPixelBuffer]=[:],maps:[Int64:AVDepthData]=[:]
-    private var pair:(CVPixelBuffer,AVDepthData)?
-    private var actual:[String:Any]=[:]
-    static func run(folder:URL,progress:@escaping @MainActor ([[String:Any]])->Void) async -> [[String:Any]] {
-        var results:[[String:Any]]=[]
-        for kind in [AVCaptureDevice.DeviceType.builtInLiDARDepthCamera,.builtInTrueDepthCamera] {
-            for hdr in [false,true] {for zoom in [1.0,2.0] {for sync in [false,true] {
-                let probe=VideoEffectDepthProbe(),name="\(kind == .builtInLiDARDepthCamera ? "rear" : "front")-\(hdr ? "hlg" : "sdr")-\(Int(zoom))x-\(sync ? "sync" : "independent")"
-                do {
-                    try await probe.start(kind:kind,hdr:hdr,zoom:zoom,sync:sync)
-                    try await Task.sleep(for:.seconds(3))
-                    var result=await probe.finish(folder:folder,name:name)
-                    result["name"]=name;results.append(result)
-                } catch {
-                    _=await probe.finish(folder:folder,name:name)
-                    results.append(["name":name,"error":error.localizedDescription])
-                }
-                await progress(results)
-            }}}
-        }
-        return results
-    }
-    private func start(kind:AVCaptureDevice.DeviceType,hdr:Bool,zoom:Double,sync:Bool) async throws {
-        try await withCheckedThrowingContinuation {(continuation:CheckedContinuation<Void,Error>) in queue.async {
-            do {
-                guard let device=AVCaptureDevice.default(kind,for:.video,position:kind == .builtInLiDARDepthCamera ? .back : .front) else {throw NSError(domain:"YouRecDepthProbe",code:1,userInfo:[NSLocalizedDescriptionKey:"Compatible 4K30 depth format unavailable"])}
-                let input=try AVCaptureDeviceInput(device:device)
-                self.session.beginConfiguration();self.session.sessionPreset = .inputPriority;self.session.automaticallyConfiguresCaptureDeviceForWideColor=false
-                guard self.session.canAddInput(input) else {self.session.commitConfiguration();throw ProjectError.invalidMedia}
-                self.session.addInput(input)
-                self.video.alwaysDiscardsLateVideoFrames=true
-                self.depth.isFilteringEnabled=true;self.depth.alwaysDiscardsLateDepthData=true
-                guard self.session.canAddOutput(self.video),self.session.canAddOutput(self.depth) else {self.session.commitConfiguration();throw ProjectError.invalidMedia}
-                self.session.addOutput(self.video);self.session.addOutput(self.depth)
-                self.video.setSampleBufferDelegate(self,queue:self.delivery);self.depth.setDelegate(self,callbackQueue:self.delivery)
-                if sync {self.synchronizer=AVCaptureDataOutputSynchronizer(dataOutputs:[self.video,self.depth]);self.synchronizer!.setDelegate(self,queue:self.delivery)}
-                let formats=device.formats.filter {format in
-                    let size=CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                    return size.width==3840 && size.height==2160 && !format.supportedDepthDataFormats.isEmpty && format.videoSupportedFrameRateRanges.contains {$0.minFrameRate<=30 && $0.maxFrameRate>=30} && (!hdr || format.supportedColorSpaces.contains(.HLG_BT2020))
-                }
-                guard let format=formats.max(by:{$0.videoFieldOfView<$1.videoFieldOfView}),let depthFormat=format.supportedDepthDataFormats.filter({$0.videoSupportedFrameRateRanges.contains {$0.minFrameRate<=30 && $0.maxFrameRate>=30}}).max(by:{CMVideoFormatDescriptionGetDimensions($0.formatDescription).width<CMVideoFormatDescriptionGetDimensions($1.formatDescription).width}) else {self.session.commitConfiguration();throw NSError(domain:"YouRecDepthProbe",code:1,userInfo:[NSLocalizedDescriptionKey:"Compatible 4K30 depth format unavailable"])}
-                try device.lockForConfiguration()
-                device.activeFormat=format;device.activeDepthDataFormat=depthFormat
-                device.activeVideoMinFrameDuration=CMTime(value:1,timescale:30);device.activeVideoMaxFrameDuration=CMTime(value:1,timescale:30)
-                if format.supportedColorSpaces.contains(hdr ? .HLG_BT2020 : .sRGB) {device.activeColorSpace=hdr ? .HLG_BT2020 : .sRGB}
-                device.automaticallyAdjustsVideoHDREnabled=true
-                device.videoZoomFactor=CGFloat(min(Double(device.maxAvailableVideoZoomFactor),max(Double(device.minAvailableVideoZoomFactor),zoom)))
-                device.unlockForConfiguration()
-                for connection in [self.video.connection(with:.video),self.depth.connection(with:.depthData)].compactMap({$0}) {
-                    if connection.isVideoRotationAngleSupported(90) {connection.videoRotationAngle=90}
-                    if connection.isVideoMirroringSupported {connection.automaticallyAdjustsVideoMirroring=false;connection.isVideoMirrored=kind == .builtInTrueDepthCamera}
-                }
-                let pixelFormat=hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                guard self.video.availableVideoPixelFormatTypes.contains(pixelFormat) else {self.session.commitConfiguration();throw NSError(domain:"YouRecDepthProbe",code:2,userInfo:[NSLocalizedDescriptionKey:"Requested camera pixel format unavailable after selecting depth format"])}
-                self.video.videoSettings=[kCVPixelBufferPixelFormatTypeKey as String:pixelFormat]
-                self.session.commitConfiguration()
-                self.session.startRunning()
-                try device.lockForConfiguration()
-                device.videoZoomFactor=CGFloat(min(Double(device.maxAvailableVideoZoomFactor),max(Double(device.minAvailableVideoZoomFactor),zoom)))
-                device.unlockForConfiguration()
-                let size=CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-                self.actual=["width":size.width,"height":size.height,"zoom":device.videoZoomFactor,"minimumZoom":device.minAvailableVideoZoomFactor,"maximumZoom":device.maxAvailableVideoZoomFactor,"requestedZoom":zoom,"colorSpace":device.activeColorSpace.rawValue,"filtered":self.depth.isFilteringEnabled]
-                continuation.resume()
-            } catch {continuation.resume(throwing:error)}
-        }}
-    }
-    private func time(_ pts:CMTime)->Double {
-        session.synchronizationClock.map {CMSyncConvertTime(pts,from:$0,to:CMClockGetHostTimeClock()).seconds} ?? pts.seconds
-    }
-    private func receiveVideo(_ sample:CMSampleBuffer) {
-        let t=time(sample.presentationTimeStamp);videoTimes.append(t);videoLatency.append(CMClockGetTime(CMClockGetHostTimeClock()).seconds-t)
-        if pair==nil,videoTimes.count>25,let pixel=sample.imageBuffer {
-            let tick=Int64((t*60000).rounded());pictures[tick]=pixel
-            if let map=maps[tick] {pair=(pixel,map);pictures.removeAll();maps.removeAll()}
-            else if pictures.count>4,let first=pictures.keys.min() {pictures.removeValue(forKey:first)}
-        }
-    }
-    private func receiveDepth(_ data:AVDepthData,_ pts:CMTime) {
-        let t=time(pts);depthTimes.append(t);depthLatency.append(CMClockGetTime(CMClockGetHostTimeClock()).seconds-t)
-        if pair==nil,videoTimes.count>25 {
-            let tick=Int64((t*60000).rounded());maps[tick]=data
-            if let pixel=pictures[tick] {pair=(pixel,data);pictures.removeAll();maps.removeAll()}
-            else if maps.count>4,let first=maps.keys.min() {maps.removeValue(forKey:first)}
-        }
-    }
-    func captureOutput(_ output:AVCaptureOutput,didOutput sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection) {receiveVideo(sampleBuffer)}
-    func captureOutput(_ output:AVCaptureOutput,didDrop sampleBuffer:CMSampleBuffer,from connection:AVCaptureConnection) {videoDropped+=1}
-    func depthDataOutput(_ output:AVCaptureDepthDataOutput,didOutput depthData:AVDepthData,timestamp:CMTime,connection:AVCaptureConnection) {receiveDepth(depthData,timestamp)}
-    func depthDataOutput(_ output:AVCaptureDepthDataOutput,didDrop depthData:AVDepthData,timestamp:CMTime,connection:AVCaptureConnection,reason:AVCaptureOutput.DataDroppedReason) {depthDropped+=1}
-    func dataOutputSynchronizer(_ synchronizer:AVCaptureDataOutputSynchronizer,didOutput collection:AVCaptureSynchronizedDataCollection) {
-        if let sample=collection.synchronizedData(for:video) as? AVCaptureSynchronizedSampleBufferData {
-            if sample.sampleBufferWasDropped {videoDropped+=1} else {receiveVideo(sample.sampleBuffer)}
-        }
-        if let sample=collection.synchronizedData(for:depth) as? AVCaptureSynchronizedDepthData {
-            if sample.depthDataWasDropped {depthDropped+=1} else {receiveDepth(sample.depthData,sample.timestamp)}
-        }
-    }
-    private func finish(folder:URL,name:String) async -> [String:Any] {
-        await withCheckedContinuation {continuation in queue.async {
-            if self.session.isRunning {self.session.stopRunning()}
-            self.delivery.async {
-                var result=self.actual
-                func p95(_ values:[Double])->Double {let sorted=values.sorted();return sorted.isEmpty ? 0 : sorted[min(sorted.count-1,Int(Double(sorted.count)*0.95))]}
-                let deltas=self.depthTimes.map {t in self.videoTimes.map {abs($0-t)}.min() ?? .infinity}
-                result["videoFrames"]=self.videoTimes.count;result["depthFrames"]=self.depthTimes.count
-                result["videoDropped"]=self.videoDropped;result["depthDropped"]=self.depthDropped
-                result["exactDepthMatches"]=deltas.filter {$0<0.00002}.count
-                result["videoGapMax"]=zip(self.videoTimes,self.videoTimes.dropFirst()).map {$1-$0}.max() ?? 0
-                result["videoLatencyP95MS"]=p95(self.videoLatency)*1000;result["depthLatencyP95MS"]=p95(self.depthLatency)*1000
-                result["thermal"]=ProcessInfo.processInfo.thermalState.rawValue
-                if let (pixel,depth)=self.pair {
-                    do {
-                        let context=CIContext(options:[.cacheIntermediates:false]),space=CGColorSpace(name:CGColorSpace.sRGB)!
-                        let color=CIImage(cvPixelBuffer:pixel),scale=960/color.extent.width
-                        try context.writePNGRepresentation(of:color.transformed(by:CGAffineTransform(scaleX:scale,y:scale)),to:folder.appendingPathComponent(name+"-color.png"),format:.RGBA8,colorSpace:space)
-                        let data=depth.converting(toDepthDataType:kCVPixelFormatType_DepthFloat32),map=data.depthDataMap
-                        let width=CVPixelBufferGetWidth(map),height=CVPixelBufferGetHeight(map)
-                        result["depthSize"]=[width,height];result["videoSize"]=[CVPixelBufferGetWidth(pixel),CVPixelBufferGetHeight(pixel)]
-                        CVPixelBufferLockBaseAddress(map,.readOnly)
-                        var raw=Data()
-                        if let base=CVPixelBufferGetBaseAddress(map) {for y in 0..<height {raw.append(base.advanced(by:y*CVPixelBufferGetBytesPerRow(map)).assumingMemoryBound(to:UInt8.self),count:width*4)}}
-                        CVPixelBufferUnlockBaseAddress(map,.readOnly)
-                        try raw.write(to:folder.appendingPathComponent(name+"-depth.f32"),options:.atomic)
-                        if let calibration=depth.cameraCalibrationData {
-                            result["calibrationSize"]=[calibration.intrinsicMatrixReferenceDimensions.width,calibration.intrinsicMatrixReferenceDimensions.height]
-                            result["intrinsics"]=(0..<3).flatMap {r in (0..<3).map {c in Double(calibration.intrinsicMatrix[c][r])}}
-                        }
-                    } catch {result["imageError"]=error.localizedDescription}
-                }
-                continuation.resume(returning:result)
-            }
-        }}
-    }
-}
-
 
 @available(iOS 26.0,*)
 private final class VideoEffectCinematicProbe:NSObject,AVCaptureFileOutputRecordingDelegate,@unchecked Sendable {

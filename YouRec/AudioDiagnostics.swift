@@ -1,7 +1,6 @@
 #if DEBUG
 import AVFoundation
 import Foundation
-import Darwin
 import UIKit
 import CoreImage
 
@@ -174,7 +173,6 @@ enum AudioDiagnostics {
             try folder.lastPathComponent.write(to: documents.appendingPathComponent("audio-gain-checks-latest.txt"), atomically: true, encoding: .utf8)
             report["stage"] = "Generate 30-minute stereo AAC"; save()
             let url = folder.appendingPathComponent("thirty-minutes.m4a")
-            let generation = ProcessInfo.processInfo.systemUptime
             try await Task.detached(priority: .utility) {
                 let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128000])
                 let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 48000)!
@@ -182,7 +180,6 @@ enum AudioDiagnostics {
                 for frame in 0..<48000 { for channel in 0..<2 { buffer.floatChannelData![channel][frame] = Float(0.5 * sin(Double(frame) * .pi / 24)) } }
                 for _ in 0..<1800 { try Task.checkCancellation(); try file.write(from: buffer) }
             }.value
-            report["generationSeconds"] = ProcessInfo.processInfo.systemUptime - generation
             let asset = AVURLAsset(url: url), owner = UUID()
             guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw ProjectError.invalidMedia }
             let segment = AudioEnvelopeSegment(start: 0, end: 1800, fadeIn: 0.008, fadeOut: 0.008, clipStart: 0, clipEnd: 1800, transitionIn: 0, transitionOut: 0, owner: owner)
@@ -194,18 +191,16 @@ enum AudioDiagnostics {
             var measurements: [[String: Any]] = []
             for seconds in [60.0, 1800.0] {
                 report["stage"] = "Analyze \(Int(seconds)) seconds"; save()
-                let start = ProcessInfo.processInfo.systemUptime, before = footprint()
                 let result = try await Task.detached(priority: .userInitiated) { try await AudioHeadroom.analyze(asset: asset, mix: mix, selection: selection, range: 0...seconds) }.value
                 try require(result.samples > Int(seconds * 40000) && !result.clips(at: 0) && result.clips(at: 12), "Decoded headroom threshold or sample coverage failed")
-                measurements.append(["duration": seconds, "analysisSeconds": ProcessInfo.processInfo.systemUptime - start, "safeMaximumDB": 20 * log10(result.maximum), "samples": result.samples, "footprintBefore": before, "footprintAfter": footprint()])
+                measurements.append(["duration": seconds, "safeMaximumDB": 20 * log10(result.maximum), "samples": result.samples])
                 report["measurements"] = measurements; save()
             }
             report["stage"] = "Cancellation"; save()
             let cancellation = Task.detached { try await AudioHeadroom.analyze(asset: asset, mix: mix, selection: selection, range: 0...1800) }
             try await Task.sleep(for: .milliseconds(100))
-            let cancelStart = ProcessInfo.processInfo.systemUptime; cancellation.cancel()
+            cancellation.cancel()
             do { _ = try await cancellation.value; throw ProjectError.invalidMedia } catch is CancellationError {}
-            report["cancellationSeconds"] = ProcessInfo.processInfo.systemUptime - cancelStart
             report["stage"] = "Gain replacement during playback"; save()
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
@@ -225,7 +220,7 @@ enum AudioDiagnostics {
                 try require(item.status != .failed && time >= mediaStart, "Playback failed or rewound during gain adjustment")
             }
             let advanced = player.currentTime().seconds - mediaStart, elapsed = ProcessInfo.processInfo.systemUptime - wallStart
-            report["gainChanges"] = 100; report["playbackSeconds"] = advanced; report["playbackWallSeconds"] = elapsed; report["largestClockStallSeconds"] = largestStall
+            report["gainChanges"] = 100
             try require(advanced > elapsed * 0.9 && largestStall < 0.4, "Playback clock stalled during gain replacement")
             player.pause()
             report["stage"] = "Distant waveform tiles"; save()
@@ -278,10 +273,8 @@ enum AudioDiagnostics {
                 let prefixes = [folder.appendingPathComponent("isolation.caf"), folder.appendingPathComponent("studio.caf")]
                 let firstPeak = try OfflineAudioPipeline.process(input: input, effects: [isolation, studio, AudioEffect(kind: .gain, amount: 0)], output: folder.appendingPathComponent("first.caf"), checkpoints: prefixes) { _ in }
                 let bytes = try Data(contentsOf: prefixes[1])
-                let start = ProcessInfo.processInfo.systemUptime
                 let nextPeak = try OfflineAudioPipeline.process(input: input, effects: [isolation, studio, AudioEffect(kind: .gain, amount: -6)], output: folder.appendingPathComponent("changed.caf"), checkpoints: prefixes) { _ in }
                 guard bytes == (try Data(contentsOf: prefixes[1])), abs(nextPeak / firstPeak - pow(10, -6.0 / 20)) < 0.0001 else { throw ProjectError.invalidMedia }
-                report["prefixReuseSeconds"] = ProcessInfo.processInfo.systemUptime - start
                 report["prefixPreserved"] = true; report["status"] = "passed"
             } catch { report["status"] = "failed"; report["error"] = error.localizedDescription }
             save()
@@ -302,11 +295,9 @@ enum AudioDiagnostics {
                 report["inputSampleRate"] = original.processingFormat.sampleRate
                 report["inputChannels"] = original.processingFormat.channelCount
                 var measurements: [[String: Any]] = []
-                var maxFootprint: UInt64 = 0
                 var lastReport = 0.0
                 func save() {
                     report["measurements"] = measurements
-                    report["maximumFootprintBytes"] = maxFootprint
                     if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                         try? data.write(to: root.appendingPathComponent("report.json"), options: .atomic)
                     }
@@ -340,15 +331,12 @@ enum AudioDiagnostics {
                 for (name, chain) in chains where !stress || name == (deepFilter ? "deepfilter-studio-eq" : "isolation-studio-eq") {
                     report["currentChain"] = name; report["progress"] = 0.0; save()
                     let output = root.appendingPathComponent(name + "-" + UUID().uuidString + ".caf")
-                    let start = ProcessInfo.processInfo.systemUptime
                     let peak = try OfflineAudioPipeline.process(input: input, effects: chain, output: output) { value in
                         let now = ProcessInfo.processInfo.systemUptime
                         if now - lastReport >= 0.5 {
-                            lastReport = now; maxFootprint = max(maxFootprint, footprint())
-                            report["progress"] = value; report["thermalState"] = ProcessInfo.processInfo.thermalState.rawValue; save()
+                            lastReport = now; report["progress"] = value; save()
                         }
                     }
-                    let elapsed = ProcessInfo.processInfo.systemUptime - start
                     if deepFilter && !stress && name == "deepfilter" {
                         let repeatOutput = root.appendingPathComponent("deepfilter-repeat-" + UUID().uuidString + ".caf")
                         _ = try OfflineAudioPipeline.process(input: input, effects: chain, output: repeatOutput) { _ in }
@@ -359,12 +347,10 @@ enum AudioDiagnostics {
                     }
                     let rendered = try AVAudioFile(forReading: output)
                     guard rendered.length == original.length else { throw AudioProcessingError.invalidFormat }
-                    measurements.append(["chain": name, "seconds": elapsed, "outputFrames": rendered.length,
-                                         "peak": peak, "output": output.lastPathComponent,
-                                         "thermalState": ProcessInfo.processInfo.thermalState.rawValue])
+                    measurements.append(["chain": name, "outputFrames": rendered.length,
+                                         "peak": peak, "output": output.lastPathComponent])
                 }
                 report["measurements"] = measurements
-                report["maximumFootprintBytes"] = maxFootprint
                 report["status"] = "passed"; report["progress"] = 1.0
             } catch { report["status"] = "failed"; report["error"] = error.localizedDescription }
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
@@ -372,17 +358,6 @@ enum AudioDiagnostics {
             }
         }.value
     }
-    private static func footprint() -> UInt64 {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
-            }
-        }
-        return result == KERN_SUCCESS ? info.phys_footprint : 0
-    }
-
 }
 
 #if !targetEnvironment(macCatalyst)
@@ -1314,11 +1289,7 @@ enum CaptureDiagnostics {
                     try await Task.sleep(for: .seconds(5))
                     guard camera.state == .recording else { throw NSError(domain: "CaptureStress", code: 2, userInfo: [NSLocalizedDescriptionKey: camera.warning ?? camera.error ?? "Recording left the active state."]) }
                 }
-                var checkpoint = await camera.probeSnapshot()
-                checkpoint["elapsed"] = ProcessInfo.processInfo.systemUptime - start
-                checkpoint["thermalState"] = ProcessInfo.processInfo.thermalState.rawValue
-                checkpoint["freeBytes"] = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
-                checkpoints.append(checkpoint); save()
+                checkpoints.append(await camera.probeSnapshot()); save()
                 if minute.isMultiple(of: 2), minute < 60, !camera.cameras.isEmpty {
                     camera.switchCamera(camera.cameras[(minute / 2) % camera.cameras.count].id)
                 }
@@ -1764,7 +1735,6 @@ extension CaptureDiagnostics {
                 camera.setFaceFollow(true)
             }
             try await Task.sleep(for: .seconds(2))
-            report["initial"] = await camera.probeDualMetrics()
             var results: [[String: Any]] = [], comparisons: [[String: Any]] = []
             camera.mirrorPreview = true
             for name in ["floating", "sideBySide", "topAndBottom", "diagonal", "diagonalFlipped", "circle"] {
@@ -1797,7 +1767,7 @@ extension CaptureDiagnostics {
                     camera.start(in: root); try await wait { camera.state == .recording }
                     try await Task.sleep(for: .seconds(1)); camera.stop(); try await wait { !camera.hasActiveTake }
                 }
-                results.append(["mode": name, "mirroredFront": camera.mirrorRecording, "metrics": await camera.probeDualMetrics(), "writer": await camera.probeSnapshot()])
+                results.append(["mode": name, "mirroredFront": camera.mirrorRecording, "capture": await camera.probeSnapshot()])
             }
             camera.mirrorPreview = false; camera.mirrorRecording = true
             camera.start(in: root); try await wait { camera.state == .recording }
@@ -1810,11 +1780,9 @@ extension CaptureDiagnostics {
             camera.setVideoEffects([VideoEffectSettings(.silentTint)])
             camera.start(in: root); try await wait { camera.state == .recording }
             try await Task.sleep(for: .seconds(2)); camera.stop(); try await wait { !camera.hasActiveTake }
-            report["effects"] = await camera.videoEffectMetrics()
             if assists {
                 camera.setFaceFollow(false)
                 camera.setStabilization(false); try await wait { !camera.switchingCamera }
-                report["disabled"] = await camera.probeDualMetrics()
             }
             var key = VideoEffectSettings(.chromaKey); key.set("personHint", .toggle(false)); camera.setVideoEffects([key])
             camera.captureCleanPlate(key.id)
