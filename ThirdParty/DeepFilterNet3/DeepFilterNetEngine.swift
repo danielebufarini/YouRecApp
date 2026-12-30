@@ -113,12 +113,11 @@ public final class DeepFilterNetEngine {
 
     // MARK: - Prepare
 
-    /// Loads the Core ML graph, creates DSP state, and returns initialization time in seconds.
-    public func prepare() throws -> Double {
-        let t0 = CFAbsoluteTimeGetCurrent()
+    /// Loads the Core ML graph and creates DSP state.
+    public func prepare() throws {
         if streamingCoreMLModel != nil {
             try resetState()
-            return CFAbsoluteTimeGetCurrent() - t0
+            return
         }
         releaseResources()
         var prepared = false
@@ -168,8 +167,6 @@ public final class DeepFilterNetEngine {
         // Initialize streaming state
         try resetState()
         prepared = true
-
-        return CFAbsoluteTimeGetCurrent() - t0
     }
 
     deinit { releaseResources() }

@@ -1291,26 +1291,6 @@ internal enum Qwen3ASRMemory {
             """
         FileHandle.standardError.write(Data((msg + "\n").utf8))
     }
-
-    /// Format memory readings (active / cache / peak in bytes) for
-    /// human-readable logging. Centralized so the formatting is consistent
-    /// across load-time + transcribe-time telemetry. Sizes are reported in
-    /// MB. This overload takes `Int` directly so unit tests don't depend on
-    /// `MLX.Memory.Snapshot`'s sealed initializer.
-    static func formatSnapshot(active: Int, cache: Int, peak: Int, label: String) -> String {
-        let mb: (Int) -> String = { String(format: "%.0f MB", Double($0) / 1_048_576.0) }
-        return "[Qwen3ASR][mem] \(label): "
-            + "active=\(mb(active)) "
-            + "cache=\(mb(cache)) "
-            + "peak=\(mb(peak))"
-    }
-
-    /// Production-callsite overload that adapts a live `MLX.Memory.Snapshot`.
-    static func formatSnapshot(_ s: MLX.Memory.Snapshot, label: String) -> String {
-        formatSnapshot(
-            active: s.activeMemory, cache: s.cacheMemory, peak: s.peakMemory,
-            label: label)
-    }
 }
 
 // YouRec: offline-only loader. Download, integrity and storage are owned by the app.

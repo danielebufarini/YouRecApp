@@ -679,9 +679,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
                 let interruptedSession = note.object as? AVCaptureSession
                 self?.queue.async {
                     guard let self, self.configured, interruptedSession === self.activeSession else { return }
-                    #if DEBUG
-                    self.traceCaptureFailure(note.userInfo?[AVCaptureSessionErrorKey] as? NSError, event: name.rawValue)
-                    #endif
                     // Preview interruptions lose no footage. Check the capture
                     // queue's take state before stopping, not the delayed UI state.
                     let interruptedTake = self.captureActive || self.movie.isRecording
@@ -1095,9 +1092,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
             catch { continuation.resume(throwing: error) }
         } }
     }
-    func probeDualMetrics() async -> [String: Any] {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: self.dualCapture.metrics()) } }
-    }
     #endif
     private func configure() {
         guard wantsPreview else { return }
@@ -1215,9 +1209,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
         let color = dualEnabled ? AVCaptureColorSpace.sRGB : configuredColorSpace
         if previewFrames.hasFreshFrames(after: serial, color: color), audioArrived, microphoneEngine.isRunning, activeSession.isRunning {
             previewRecoveryID = nil; previewResetPending = false
-            #if DEBUG
-            traceCaptureFailure(nil, event: "preview-recovered")
-            #endif
             publish { $0.ready = true }
         } else if ProcessInfo.processInfo.systemUptime - began < 2 {
             queue.asyncAfter(deadline: .now() + 0.1) { self.checkPreviewRecovery(token, attempt: attempt, serial: serial, began: began) }
@@ -1225,9 +1216,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
             restartPreview(token, attempt: 1)
         } else {
             previewRecoveryID = nil; previewRecoveryExhausted = true
-            #if DEBUG
-            traceCaptureFailure(nil, event: "preview-recovery-failed")
-            #endif
             publish { $0.ready = false; $0.warning = Self.previewRecoveryMessage }
         }
     }
@@ -1309,16 +1297,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
             if let device = coordinator.device { rotationPool[id] = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: view.layer) }
         }
         if let device = rotationCoordinator?.device { bindRotation(to: device) }
-        #if DEBUG
-        if measuringPreviewRotation {
-            view.effectsView?.probeDualPresentation = { [weak self] angle, time in
-                guard let self, let turn = self.pendingDualTurn, angle == turn.angle, time >= turn.began else { return }
-                self.dualTurnTimes.append(Int(((time - turn.began) * 1000).rounded()))
-                self.pendingDualTurn = nil
-                self.previewView?.accessibilityValue = self.previewTurnReport
-            }
-        }
-        #endif
     }
     private func rememberCamera(_ id: String, front: Bool) {
         if front { lastFrontCameraID = id } else { lastRearCameraID = id }
@@ -1373,13 +1351,7 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
         // AVFoundation delivers preview-angle KVO on main. Apply it to the
         // actual picture in this callback, even if SwiftUI is busy relaying out.
         MainActor.assumeIsolated {
-            #if DEBUG
-            notePreviewRotationRequest(angle)
-            #endif
             previewView?.orientPicture(to: angle, capture: rotationAngle)
-            #if DEBUG
-            notePreviewRotationApplied()
-            #endif
         }
         // Attaching a preview layer can call us during makeUIView. Publish
         // the aspect-ratio change separately and discard superseded turns.
@@ -1447,11 +1419,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
             self.directory = directory
             self.beginSegment()
         }
-    }
-    func videoEffectMetrics() async -> [String:Double] {
-        var metrics = await liveEffects.metrics()
-        if dualActive { for (key, value) in await dualRecordingEffects.metrics() { metrics["record." + key] = value } }
-        return metrics
     }
     func setVideoEffects(_ effects: [VideoEffectSettings]) {
         guard !hasActiveTake, effects.allSatisfy(\.valid) else { return }
@@ -3149,39 +3116,18 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
         try image.pngData()?.write(to: url)
     }
     private var probeGravityTurns: Int?
-    fileprivate let measuringPreviewRotation = CommandLine.arguments.contains("--probe-preview-rotation")
-    private var requestedPreviewTurn: (angle: CGFloat, time: CFTimeInterval)?
-    private var previewTurnTimings: [Double] = []
-    private func notePreviewRotationRequest(_ angle: CGFloat) {
-        guard measuringPreviewRotation, let previewView,
-              previewView.pictureAngle != angle, requestedPreviewTurn?.angle != angle else { return }
-        requestedPreviewTurn = (angle, CACurrentMediaTime())
-    }
-    fileprivate func notePreviewRotationApplied() {
-        guard measuringPreviewRotation, let requested = requestedPreviewTurn,
-              previewView?.pictureAngle == requested.angle else { return }
-        previewTurnTimings.append((CACurrentMediaTime() - requested.time) * 1000)
-        requestedPreviewTurn = nil
-    }
+    fileprivate let probesPreviewRotation = CommandLine.arguments.contains("--probe-preview-rotation")
     private var interfaceTurnReport = ""
-    private var pendingDualTurn: (angle: CGFloat, began: CFTimeInterval)?
-    private var lastProbedDualOrientation: UIInterfaceOrientation?
-    private var dualTurnTimes: [Int] = []
 
+    /// UIKit's declared animation length, zero for a turn that isn't animated.
     @MainActor func probeInterfaceTurn(to orientation: UIInterfaceOrientation, duration: TimeInterval) {
-        guard measuringPreviewRotation else { return }
-        if dualActive && !hasActiveTake && state != .paused && orientation != lastProbedDualOrientation {
-            lastProbedDualOrientation = orientation
-            pendingDualTurn = (orientation.compositeVideoAngle, CACurrentMediaTime())
-        }
+        guard probesPreviewRotation else { return }
         interfaceTurnReport = "System turn \(orientation.rawValue): \(Int((duration * 1000).rounded())) ms"
         previewView?.accessibilityValue = previewTurnReport
     }
 
     @MainActor fileprivate var previewTurnReport: String {
-        let timings = previewTurnTimings.map { String(format: "%.3f", $0) }.joined(separator: ",")
-        return "Observer to preview orientation (ms): " + timings + "; " + interfaceTurnReport +
-            "; dual presented (ms): " + dualTurnTimes.map(String.init).joined(separator: ",") +
+        interfaceTurnReport +
             "; native angle: " + String(describing: previewLayer?.connection?.videoRotationAngle ?? -1) +
             "; layout: " + String(describing: probePreviewLayout())
     }
@@ -3215,18 +3161,6 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
     @Published fileprivate(set) var probePanCenter = CameraFraming.middle
     private var lastFollowProbeTime = -Double.infinity // movie.queue
     @Published private(set) var followProbeReading = ""
-    private func traceCaptureFailure(_ error: NSError?, event: String) {
-        let row: [String: Any] = ["time": Date().description, "event": event,
-            "error": error.map { String(describing: $0) } ?? "", "wantsPreview": wantsPreview,
-            "recording": captureActive || movie.isRecording, "running": activeSession.isRunning,
-            "camera": input?.device.uniqueID ?? "", "colorSpace": input?.device.activeColorSpace.rawValue ?? -1,
-            "buffer": previewFrames.probeGeometry()]
-        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("CaptureRuntimeDiagnostics.jsonl")
-        guard let line = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) else { return }
-        var data = (try? Data(contentsOf: url)) ?? Data()
-        if data.count > 128_000 { data = Data() }
-        data.append(line); data.append(10); try? data.write(to: url, options: .atomic)
-    }
     private var probeCallOwnsAudioUntil = 0.0
     func probeCallHoldingAudio(for seconds: Double) async {
         await withCheckedContinuation { continuation in queue.async {
@@ -3290,7 +3224,7 @@ final class CaptureController: NSObject, ObservableObject, AVCaptureVideoDataOut
                     "rotation": Double(self.preferredAngle), "zoom": Double(device?.videoZoomFactor ?? 0),
                     "focusLocked": device?.focusMode == .locked, "lensPosition": device?.lensPosition ?? 0,
                     "audioAge": audioAge, "peakDB": peak,
-                    "microphone": self.activeMicID, "writer": self.movie.metrics,
+                    "microphone": self.activeMicID,
                     "alertProtection": AVAudioSession.sharedInstance().prefersNoInterruptionsFromSystemAlerts,
                     "micFormatRetries": self.microphoneEngine.simulatedNegotiations,
                     "lastFinishError": self.lastFinishError, "captureClockIsHost": self.session.synchronizationClock.map { CFEqual($0, CMClockGetHostTimeClock()) } ?? false])
@@ -3783,8 +3717,7 @@ struct CameraPreview: UIViewRepresentable {
         }
         #endif
         #if DEBUG
-        if camera.measuringPreviewRotation {
-            camera.notePreviewRotationApplied()
+        if camera.probesPreviewRotation {
             view.accessibilityValue = camera.previewTurnReport
         }
         #endif

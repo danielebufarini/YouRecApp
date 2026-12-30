@@ -205,10 +205,6 @@ final class HorizonLevel {
     private var sources: [String: Source] = [:]
     private var maximum: Double?
     private var generation = 0, busy = false
-    #if DEBUG
-    private let probe = CommandLine.arguments.contains("--probe-level-horizon")
-    private var lastProbeTime = -Double.infinity
-    #endif
     init(media: DispatchQueue) { self.media = media; motionQueue.maxConcurrentOperationCount = 1 }
     var available: Bool { motion.isDeviceMotionAvailable }
     func configure(maximum: Double?) {
@@ -265,18 +261,6 @@ final class HorizonLevel {
         let correction = state.estimate.correction(gravity: roll, time: time, maxDegrees: maximum, stabilized: stabilized)
         sources[source] = state
         let size = CGSize(width: CVPixelBufferGetWidth(pixel), height: CVPixelBufferGetHeight(pixel))
-        #if DEBUG
-        if probe, let gravity, time-lastProbeTime >= 1 {
-            lastProbeTime = time
-            let report: [String: Double] = ["gx": gravity.0, "gy": gravity.1, "rotation": rotation,
-                "rollDegrees": (roll ?? 0)*180 / .pi, "correctionDegrees": correction*180 / .pi,
-                "maximum": maximum, "width": size.width, "height": size.height]
-            analysis.async {
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("horizon-frame.json")
-                try? JSONEncoder().encode(report).write(to: url, options: .atomic)
-            }
-        }
-        #endif
         return HorizonFraming(radians: correction, magnification: HorizonFraming.scale(maxDegrees: maximum, size: size))
     }
 }

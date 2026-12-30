@@ -18,7 +18,7 @@ enum DeepFilterVoiceProcessor {
         let engines = try (0..<channels).map { _ -> DeepFilterNetEngine in
             try Task.checkCancellation()
             let engine = DeepFilterNetEngine(modelDirectory: directory)
-            _ = try engine.prepare()
+            try engine.prepare()
             return engine
         }
         var settings = format.settings; settings[AVLinearPCMIsNonInterleaved] = false

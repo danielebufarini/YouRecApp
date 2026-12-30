@@ -83,37 +83,11 @@ final class LiveVideoEffects: @unchecked Sendable {
     private var elapsed = 0.0
     private var previewOrigin: Double?
     private var frames = 0
-    private var reusedHoldFrames=0
-    private var misses = 0
     private var noticeAt = -Double.infinity
-    private var cpuTimes: [Double] = []
-    private var gpuTimes: [Double] = []
-    private var renderSize:CGSize = .zero
-    private var tierTimes:[String:[(wall:Double,gpu:Double,encoding:Double,completion:Double)]]=[:]
-    private var firstLiteFrame:Int?
-    private var finalRung=""
-    private var finalRungFrame=0
-    private var finalRungTimes:[(wall:Double,gpu:Double)]=[]
-    private var forcedQuality:VideoEffectQuality? {
-        #if DEBUG
-        if CommandLine.arguments.contains("--video-effects-force-full") { return .full }
-        if CommandLine.arguments.contains("--video-effects-force-lite") { return .lite }
-        #endif
-        return nil
-    }
-    private var adaptsPreview:Bool {
-        #if DEBUG
-        if forcedQuality != nil || CommandLine.arguments.contains("--video-effects-preview-720") || CommandLine.arguments.contains("--video-effects-preview-540") {return false}
-        #endif
-        return true
-    }
-    private var stageTimes:[String:[Double]]=[:]
-    private var failures = 0
     private var qualities:[UUID:VideoEffectQuality]=[:]
     private var budget=VideoEffectLiveBudget()
     private var qualityMessage:String?
     private var thermalQuality=false
-    private var liteFrames=0
     // Effects-worker confined. Every displayed image uses its own segmentation;
     // submit() still bounds work to one frame and never blocks the capture queue.
     private var personProvider:VideoEffectPersonProvider?
@@ -192,8 +166,8 @@ final class LiveVideoEffects: @unchecked Sendable {
                 self.lastFrameTime=0;self.lastSubjectTime = -.infinity;self.setCrashState(.ready);self.previewOrigin=nil
                 self.lock.lock();self.latestSubject=nil;self.lock.unlock()
             }
-            self.previousPalette.removeAll();self.frames=0;self.reusedHoldFrames=0;self.lastHeldImage=nil;self.lastHeldLeases.removeAll();self.lastHeldIndex = -1
-            self.lock.lock();self.pendingPalette.removeAll();self.misses=0;self.lock.unlock()
+            self.previousPalette.removeAll();self.frames=0;self.lastHeldImage=nil;self.lastHeldLeases.removeAll();self.lastHeldIndex = -1
+            self.lock.lock();self.pendingPalette.removeAll();self.lock.unlock()
             if self.refreshEnabled() && (self.framePreviewRequired || self.hasEffectPreview) {
                 do { try self.prepareRenderer() } catch { self.notice(error.localizedDescription) }
             }
@@ -300,10 +274,9 @@ final class LiveVideoEffects: @unchecked Sendable {
             #if DEBUG
             self.observedClock=[]
             #endif
-            self.recordingURL = url; self.elapsed = 0; self.frames = 0; self.lastHeldImage=nil; self.lastHeldLeases.removeAll(); self.lastHeldIndex = -1; self.cpuTimes.removeAll(); self.gpuTimes.removeAll(); self.tierTimes.removeAll();self.firstLiteFrame=nil;self.finalRung="";self.finalRungFrame=0;self.finalRungTimes.removeAll(); self.stageTimes.removeAll(); self.failures=0; self.liteFrames=0; self.previousPalette.removeAll(); self.lastPaletteTime=0
-            self.reusedHoldFrames=0
+            self.recordingURL = url; self.elapsed = 0; self.frames = 0; self.lastHeldImage=nil; self.lastHeldLeases.removeAll(); self.lastHeldIndex = -1; self.previousPalette.removeAll(); self.lastPaletteTime=0
             self.personProvider=nil;self.maskSmoother=nil;self.lastMaskTime = -.infinity
-            self.lock.lock(); self.pendingPalette.removeAll();  self.misses=0; self.lock.unlock()
+            self.lock.lock(); self.pendingPalette.removeAll(); self.lock.unlock()
             do { self.analysis = effects.contains(where:{$0.enabled && $0.kind != .dollyZoom}) ? try EffectAnalysisWriter(folder:folder,maskFilter:"auto-background-ema-v1",motionAwareAutoBackground:true) : nil;try self.saveRecipe() }
             catch { self.notice("The original video is recording. Effect analysis could not be saved: " + error.localizedDescription) }
         }
@@ -408,7 +381,7 @@ final class LiveVideoEffects: @unchecked Sendable {
     // lock and retains a buffer; Vision/GPU/decode/storage happen on our worker.
     func submit(_ pixel: CVPixelBuffer, time: Double, recording: Bool, angle bufferAngle: CGFloat, mirrored: Bool, cameraStamp:CaptureZoomStamp?=nil,sourceCameraID:String?=nil,displayTime:Double?=nil,recordingReference:CVPixelBuffer?=nil, sensorTransform: CGAffineTransform = .identity, idleEffectAngle: CGFloat? = nil) {
         lock.lock();inputTime=(time,recording)
-        guard enabled, !working else { if working { misses += 1 }; lock.unlock(); return }
+        guard enabled, !working else { lock.unlock(); return }
         working = true; let token = generation; lock.unlock()
         queue.async {
             defer { self.lock.lock(); self.working = false; self.lock.unlock() }
@@ -472,11 +445,6 @@ final class LiveVideoEffects: @unchecked Sendable {
                         var leases: [VideoEffectFrameLease] = []
                         let image = try self.renderer!.render(display.image, effects: [], sourceTime: local,
                             hdr: display.hdr, mapInputOnly: true, lease: { leases.append($0) })
-                        self.renderSize = input.extent.size
-                        self.cpuTimes.append(ProcessInfo.processInfo.systemUptime - began)
-                        self.gpuTimes.append(self.renderer!.gpuSeconds)
-                        if self.cpuTimes.count > 600 { self.cpuTimes.removeFirst() }
-                        if self.gpuTimes.count > 600 { self.gpuTimes.removeFirst() }
                         self.deliver(image, angle: angle, mirrored: mirrored, token: token, leases: leases)
                         return
                     }
@@ -505,22 +473,15 @@ final class LiveVideoEffects: @unchecked Sendable {
                     }
                     let sourceLongSide=max(input.extent.width,input.extent.height)
                     let thermal=ProcessInfo.processInfo.thermalState
-                    if self.adaptsPreview {
-                        self.budget.thermal(serious:thermal == .serious,critical:thermal == .critical)
-                        if self.budget.quality == .lite {for effect in self.settings {self.qualities[effect.id] = .lite}}
-                    }
-                    var limit=self.budget.maximumLongSide ?? .infinity
-                    #if DEBUG
-                    if CommandLine.arguments.contains("--video-effects-preview-540") {limit=960}
-                    else if CommandLine.arguments.contains("--video-effects-preview-720") {limit=1280}
-                    #endif
+                    self.budget.thermal(serious:thermal == .serious,critical:thermal == .critical)
+                    if self.budget.quality == .lite {for effect in self.settings {self.qualities[effect.id] = .lite}}
+                    let limit=self.budget.maximumLongSide ?? .infinity
                     if sourceLongSide>limit {
                         let scale=limit/sourceLongSide
                         input=input.transformed(by:CGAffineTransform(scaleX:scale,y:scale))
                     }
                     // Dual-camera display frames use the writer clock, while a separate processor records analysis.
                     let displayed = self.displayedEffects(at: local, recording: recording || displayTime != nil)
-                    self.renderSize=input.extent.size
                     let matteGeometry="\(cameraStamp?.lens ?? "camera")-\(CVPixelBufferGetWidth(pixel))x\(CVPixelBufferGetHeight(pixel))-\(angle)-\(mirrored)"
                     if let background=self.positionEffect {
                         let chain=VideoEffectAnalysis.prefix(displayed,before:background.id)+[background]
@@ -575,16 +536,14 @@ final class LiveVideoEffects: @unchecked Sendable {
                     let matteSnapshot=self.matteHistory.snapshot(effects:displayed,time:local,geometry:matteGeometry)
                     var context=matteSnapshot.applying(to:try self.liveContexts(input,pixel:pixel,effects:displayed,time:local,folder:folder,angle:angle,mirrored:mirrored,token:token),device:self.renderer!.device.registryID,capture:true)
                     for effect in displayed where effect.kind == .crashZoom && effect.toggle("trackFace",at:local) { context[effect.id]?.target=target?.center }
-                    if self.adaptsPreview && (thermal == .serious || thermal == .critical) {
+                    if thermal == .serious || thermal == .critical {
                         self.setQualityMessage(self.budget.quality == .lite ? "The iPhone is warm. Live effects use lighter processing; recording continues." : "The iPhone is warm. Preview resolution is reduced; recording continues.",thermal:true)
                     } else if self.qualities.values.contains(.lite) {
                         self.setQualityMessage("Live preview uses lighter processing. Recording and export stay at full resolution.")
                     } else if self.budget.maximumLongSide != nil {
                         self.setQualityMessage("Preview resolution is reduced to keep recording smooth. Export stays at full resolution.")
                     }
-                    for id in context.keys { context[id]?.quality=self.forcedQuality ?? self.qualities[id] ?? .full }
-                    let isLite=context.values.contains(where:{$0.quality == .lite})
-                    if isLite { self.liteFrames += 1;if self.firstLiteFrame == nil { self.firstLiteFrame=self.frames } }
+                    for id in context.keys { context[id]?.quality=self.qualities[id] ?? .full }
                     self.lock.lock(); let ready = self.pendingPalette; self.pendingPalette.removeAll(); self.lock.unlock()
                     for (id, palette) in ready { self.previousPalette[id] = palette }
                     if let request=self.palettePick,let operation=self.frameToolToken,let effect=displayed.first(where:{$0.id==request.id}) {
@@ -639,7 +598,7 @@ final class LiveVideoEffects: @unchecked Sendable {
                         // Keep analysis and tracking current, but do not encode a
                         // full shader chain only to discard it for a held frame.
                         result=held;leases=self.lastHeldLeases;rendered=false
-                        cameraGeometry=self.lastHeldGeometry;self.reusedHoldFrames += 1
+                        cameraGeometry=self.lastHeldGeometry
                     } else {
                         let visible = displayed.filter { $0.enabled && $0.start <= local && local < $0.end }
                         let geometryOnly = visible.allSatisfy { $0.kind == .kaleidoscope }
@@ -657,35 +616,16 @@ final class LiveVideoEffects: @unchecked Sendable {
                         try analysis.append(time:local,palettes:palettes,mask:self.inputs?.lastPersonPixel,autoBackgroundMask:self.inputs?.lastAutoBackgroundPixel,qualities:context.mapValues(\.quality),subject:target,temporalResets:temporalResets)
                     }
                     if rendered {try self.matteHistory.accept(captured,snapshot:matteSnapshot)}
-                    let elapsed=ProcessInfo.processInfo.systemUptime-began
-                    self.cpuTimes.append(elapsed)
-                    // GPU percentiles describe actual renders; counting reused
-                    // frames as zero would disguise a slow shader's tail latency.
+                    // A reused hold costs nothing, so only real renders may
+                    // adapt the live quality and preview resolution.
                     if rendered {
-                    self.gpuTimes.append(self.renderer!.gpuSeconds)
-                    let tier=isLite ? "lite" : "full"
-                    let rung=tier+"-\(Int(input.extent.width))x\(Int(input.extent.height))"
-                    if rung != self.finalRung {self.finalRung=rung;self.finalRungFrame=self.frames;self.finalRungTimes.removeAll(keepingCapacity:true)}
-                    self.finalRungTimes.append((elapsed,self.renderer!.gpuSeconds))
-                    if self.finalRungTimes.count>1800 {self.finalRungTimes.removeFirst()}
-                    self.tierTimes[tier,default:[]].append((elapsed,self.renderer!.gpuSeconds,self.renderer!.encodingSeconds,self.renderer!.completionSeconds))
-                    if self.tierTimes[tier]!.count>1800 { self.tierTimes[tier]!.removeFirst() }
-                    if self.adaptsPreview {
-                        self.budget.observe(gpu:self.renderer!.gpuSeconds,wall:elapsed,sourceLongSide:sourceLongSide,renderLongSide:max(input.extent.width,input.extent.height))
+                        self.budget.observe(gpu:self.renderer!.gpuSeconds,wall:ProcessInfo.processInfo.systemUptime-began,sourceLongSide:sourceLongSide,renderLongSide:max(input.extent.width,input.extent.height))
                     }
-                    for (stage,time) in self.renderer!.gpuStages {
-                        self.stageTimes[stage,default:[]].append(time)
-                        if self.stageTimes[stage]!.count>600 { self.stageTimes[stage]!.removeFirst() }
-                    }
-                    }
-                    if self.cpuTimes.count>600 {self.cpuTimes.removeFirst()}
-                    if self.gpuTimes.count>600 {self.gpuTimes.removeFirst()}
                     self.deliver(result,angle:angle,mirrored:mirrored,token:token,leases:leases,geometry:cameraGeometry,target:self.cameraTemplates.contains(where: \.enabled) ? (target?.center ?? self.subjectPoint) : nil)
                 } catch {
                     // Any partially written analysis becomes a closed history
                     // boundary. The next successful frame records a fresh start.
                     self.matteHistory.reset();self.lastHeldImage=nil;self.lastHeldLeases.removeAll();self.lastHeldIndex = -1
-                    self.failures += 1
                     if self.plainFramePreview {
                         // Do not leave a stale Metal picture covering the live
                         // camera when the display copy fails. The writer is independent.
@@ -724,35 +664,13 @@ final class LiveVideoEffects: @unchecked Sendable {
         return try inputs!.frameContexts(image:input,effects:effects,time:time,folder:folder,live:true,personPixel:person,autoBackgroundPixel:auto,hdr:VideoColor.isHDR(pixel))
     }
 
-    func metrics() async -> [String:Double] {
-        await withCheckedContinuation { continuation in queue.async {
-            func p95(_ values:[Double])->Double { let sorted=values.sorted();return sorted.isEmpty ? 0 : sorted[min(sorted.count-1,Int(Double(sorted.count)*0.95))]*1000 }
-            self.lock.lock();let misses=self.misses;self.lock.unlock()
-            var metrics=["renderedFrames":Double(self.frames-self.failures-self.reusedHoldFrames),"previewFrames":Double(self.frames-self.failures),"reusedHoldFrames":Double(self.reusedHoldFrames),"skippedPreviewFrames":Double(misses),"wallP95MS":p95(self.cpuTimes),"gpuP95MS":p95(self.gpuTimes),"errors":Double(self.failures),"liteFrames":Double(self.liteFrames)]
-            func p50(_ values:[Double])->Double { let sorted=values.sorted();return sorted.isEmpty ? 0 : sorted[sorted.count/2]*1000 }
-            metrics["finalRungStartFrame"]=Double(self.finalRungFrame)
-            metrics["finalRungFrames"]=Double(self.finalRungTimes.count)
-            metrics["finalRungGPU95MS"]=p95(self.finalRungTimes.map(\.gpu))
-            metrics["finalRungWall95MS"]=p95(self.finalRungTimes.map(\.wall))
-            metrics["firstLiteFrame"]=Double(self.firstLiteFrame ?? -1)
-            metrics["renderWidth"]=self.renderSize.width;metrics["renderHeight"]=self.renderSize.height
-            for (tier,values) in self.tierTimes {
-                metrics[tier+".frames"]=Double(values.count)
-                metrics[tier+".gpuP50MS"]=p50(values.map(\.gpu));metrics[tier+".gpuP95MS"]=p95(values.map(\.gpu))
-                metrics[tier+".wallP50MS"]=p50(values.map(\.wall));metrics[tier+".wallP95MS"]=p95(values.map(\.wall))
-                metrics[tier+".encodingP95MS"]=p95(values.map(\.encoding));metrics[tier+".completionP95MS"]=p95(values.map(\.completion))
-            }
-            for (stage,values) in self.stageTimes { metrics["stage."+stage+".p95MS"]=p95(values) }
-            continuation.resume(returning:metrics)
-        } }
-    }
     private func setQualityMessage(_ message:String?,thermal:Bool=false) {
         guard message != qualityMessage || thermal != thermalQuality else { return };qualityMessage=message;thermalQuality=thermal
         DispatchQueue.main.async { self.onQualityChange?(message,thermal) }
     }
     private func prepareRenderer() throws {
         if renderer == nil {
-            let renderer=try MetalEffectRenderer();renderer.profileGPU=CommandLine.arguments.contains("--video-effects-profile")
+            let renderer=try MetalEffectRenderer()
             self.renderer=renderer;inputs=VideoEffectInputs(renderer:renderer)
         }
     }
@@ -796,10 +714,6 @@ final class MetalEffectPreview: MTKView, MTKViewDelegate {
     var onPresented: ((String?, UInt64) -> Void)?
     var onUnavailable: ((String?) -> Void)?
     private var zoomDeadline: CFTimeInterval?
-    #if DEBUG
-    private static let traceZoomPresentation = CommandLine.arguments.contains("--probe-zoom-motion")
-    var probeDualPresentation: (@MainActor (CGFloat, CFTimeInterval) -> Void)?
-    #endif
     private(set) var frameSerial: UInt64 = 0
     private var cameraID: String?
     private var picture: CIImage?
@@ -944,20 +858,8 @@ final class MetalEffectPreview: MTKView, MTKViewDelegate {
             DispatchQueue.main.async { self?.onPresented?(presentedCamera, serial) }
         }
         #else
-        #if DEBUG
-        let traceDeadline = Self.traceZoomPresentation ? zoomDeadline : nil
-        let dualProbe = presentedCamera == "dual" && captureAngle == previewAngle ? probeDualPresentation : nil
-        let drawnAngle = captureAngle
-        #endif
         drawable.addPresentedHandler { [weak self] shown in
             guard shown.presentedTime > 0 else { return }
-            #if DEBUG
-            if let traceDeadline { print("Zoom presentation,\(traceDeadline),\(shown.presentedTime)") }
-            if let dualProbe {
-                let time = shown.presentedTime
-                DispatchQueue.main.async { dualProbe(drawnAngle, time) }
-            }
-            #endif
             DispatchQueue.main.async { self?.onPresented?(presentedCamera, serial) }
         }
         #endif

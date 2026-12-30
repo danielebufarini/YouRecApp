@@ -119,12 +119,6 @@ final class MetalEffectRenderer {
     private let outputPool=VideoEffectOutputPool()
     private let emergencyTexture: MTLTexture
     private(set) var gpuSeconds = 0.0
-    private(set) var encodingSeconds = 0.0
-    private(set) var completionSeconds = 0.0
-    private(set) var gpuStages:[String:Double]=[:]
-    var profileGPU=false
-    private var counters:MTLCounterSampleBuffer?
-    private var counterLabels:[String]=[]
     private static let pipelineLock=NSLock()
     private static var compiled:[String:([String:MTLComputePipelineState],[VideoEffectID:MTLComputePipelineState])]=[:]
     init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
@@ -179,29 +173,7 @@ final class MetalEffectRenderer {
         } catch { allocationError = error; return emergencyTexture }
     }
     func beginEncoding() {
-        scratchCounts.removeAll(keepingCapacity:true);allocationError=nil;counterLabels.removeAll(keepingCapacity:true);gpuStages.removeAll(keepingCapacity:true)
-        if profileGPU,counters == nil,device.supportsCounterSampling(.atStageBoundary),let set=device.counterSets?.first(where: { $0.name==MTLCommonCounterSet.timestamp.rawValue }) {
-            let descriptor=MTLCounterSampleBufferDescriptor();descriptor.counterSet=set;descriptor.sampleCount=512;descriptor.storageMode = .shared
-            counters=try? device.makeCounterSampleBuffer(descriptor:descriptor)
-        }
-    }
-    private func encoder(_ buffer:MTLCommandBuffer,label:String)->MTLComputeCommandEncoder? {
-        guard profileGPU,let counters,counterLabels.count<256 else { return buffer.makeComputeCommandEncoder() }
-        let pass=MTLComputePassDescriptor(),index=counterLabels.count*2
-        pass.sampleBufferAttachments[0].sampleBuffer=counters
-        pass.sampleBufferAttachments[0].startOfEncoderSampleIndex=index
-        pass.sampleBufferAttachments[0].endOfEncoderSampleIndex=index+1
-        counterLabels.append(label)
-        return buffer.makeComputeCommandEncoder(descriptor:pass)
-    }
-    private func resolveCounters() {
-        guard profileGPU,!counterLabels.isEmpty,let data=try? counters?.resolveCounterRange(0..<(counterLabels.count*2)) else { return }
-        data.withUnsafeBytes { bytes in
-            for (index,label) in counterLabels.enumerated() {
-                let start=bytes.loadUnaligned(fromByteOffset:index*16,as:UInt64.self),end=bytes.loadUnaligned(fromByteOffset:index*16+8,as:UInt64.self)
-                if end>=start,end != UInt64.max { gpuStages[label,default:0]+=Double(end-start)/1_000_000_000 }
-            }
-        }
+        scratchCounts.removeAll(keepingCapacity:true);allocationError=nil
     }
     // Creative effects work in display-referred SDR. Use the same headroom
     // conversion for live display, analysis, editing and export, before Metal
@@ -248,7 +220,7 @@ final class MetalEffectRenderer {
         var parameters=SIMD4<Float>(Float(kind.prior),Float(mattes.count),kind == .key ? 1 : 0,detectCuts ? 0 : detectCurrentCut ? 2 : 1)
         let cuts=temporary(8,1,format:.r16Float),result=temporary(current.width,current.height,format:.r16Float)
         for (name,output) in [("ve_matteCuts",cuts),("ve_matteWindow",result)] {
-            guard let encoder=encoder(commandBuffer,label:name),let pipeline=pipelines[name] else {allocationError=VideoEffectError.shader(name);return current}
+            guard let encoder=commandBuffer.makeComputeCommandEncoder(),let pipeline=pipelines[name] else {allocationError=VideoEffectError.shader(name);return current}
             encoder.setComputePipelineState(pipeline)
             for index in 0..<8 {
                 encoder.setTexture(mattes[min(index,mattes.count-1)],index:index)
@@ -267,7 +239,7 @@ final class MetalEffectRenderer {
         return result
     }
     private func computeData(_ name:String,textures:[MTLTexture],data:Data,output:MTLTexture,commandBuffer:MTLCommandBuffer) {
-        guard let encoder = encoder(commandBuffer,label:name), let pipeline = pipelines[name] else { allocationError = VideoEffectError.shader(name); return }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder(), let pipeline = pipelines[name] else { allocationError = VideoEffectError.shader(name); return }
         encoder.label = name; encoder.setComputePipelineState(pipeline)
         for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
         data.withUnsafeBytes { encoder.setBytes($0.baseAddress!, length:$0.count,index:0) }
@@ -275,7 +247,7 @@ final class MetalEffectRenderer {
         encoder.dispatchThreads(MTLSize(width: output.width, height: output.height, depth: 1), threadsPerThreadgroup: MTLSize(width: width, height: height, depth: 1)); encoder.endEncoding()
     }
     private func effectPass(_ settings: VideoEffectSettings, input: MTLTexture, aux: MTLTexture, mask: MTLTexture, background: MTLTexture, extra: MTLTexture, wrap: MTLTexture, matchSubject: MTLTexture, matchBackground: MTLTexture, noise:MTLTexture, output: MTLTexture, frame: FrameContext, commandBuffer: MTLCommandBuffer) {
-        guard let encoder = encoder(commandBuffer,label:settings.kind.rawValue), let pipeline = effects[settings.kind] else { allocationError = VideoEffectError.shader("ve_effect"); return }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder(), let pipeline = effects[settings.kind] else { allocationError = VideoEffectError.shader("ve_effect"); return }
         encoder.setComputePipelineState(pipeline)
         for (index, texture) in [input,aux,mask,background,output,extra,wrap,matchSubject,matchBackground,noise].enumerated() { encoder.setTexture(texture, index: index) }
         let data = uniforms(settings, frame: frame)
@@ -597,7 +569,6 @@ final class MetalEffectRenderer {
         if preserveColor && active.isEmpty { return image }
         let width=Int(image.extent.width),height=Int(image.extent.height)
         guard width>0,height>0,let commandBuffer=queue.makeCommandBuffer() else { throw VideoEffectError.buffer }
-        let began=ProcessInfo.processInfo.systemUptime
         matteCaptures.removeAll(keepingCapacity:true)
         defer {matteCaptures.removeAll(keepingCapacity:true)}
         beginEncoding()
@@ -684,10 +655,7 @@ final class MetalEffectRenderer {
             }
         }
         if let allocationError { throw allocationError }
-        let committed=ProcessInfo.processInfo.systemUptime
-        encodingSeconds=committed-began
         commandBuffer.commit();commandBuffer.waitUntilCompleted()
-        completionSeconds=ProcessInfo.processInfo.systemUptime-committed
         if let error=commandBuffer.error { throw error }
         for (id,key,stored,cut,publish) in matteCaptures {
             stored.cutBefore=cut.map {$0.contents().load(as:UInt16.self) != 0} ?? false
@@ -695,7 +663,6 @@ final class MetalEffectRenderer {
             captureMatte?(id,stored)
         }
         gpuSeconds=max(0,commandBuffer.gpuEndTime-commandBuffer.gpuStartTime)
-        resolveCounters()
         // Owned results keep the old lifetime semantics. Main render paths
         // hold explicit leases through the compositor/display GPU completion.
         for key in Array(scratch.keys) {
