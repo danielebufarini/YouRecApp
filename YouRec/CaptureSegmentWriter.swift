@@ -21,16 +21,7 @@ final class CaptureSegmentWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     var isRecording: Bool { lock.lock(); defer { lock.unlock() }; return active }
-    private var maximumAudioGap = 0.0
-    private var maximumVideoGap = 0.0
-    private var audioSamples: Int64 = 0
-    private var clockCorrections: Int64 = 0
-    private var clockOffset: Int64 = 0
     private var lastAudioEnd = CMTime.invalid
-    var metrics: [String: Double] {
-        lock.lock(); defer { lock.unlock() }
-        return ["maximumInputAudioGap": maximumAudioGap, "maximumInputVideoGap": maximumVideoGap, "inputAudioSamples": Double(audioSamples), "clockCorrectionSamples": Double(clockCorrections), "maximumClockOffsetSamples": Double(clockOffset)]
-    }
     private var destination: URL?
     #if DEBUG
     // Isolated fault-injection oracle. These two doubles report submitted
@@ -96,9 +87,7 @@ final class CaptureSegmentWriter: @unchecked Sendable {
             self.readyAudio.removeAll(keepingCapacity: true)
             self.lastAudioEnd = .invalid
             self.expectedVideoHold = false
-            self.lock.lock()
-            self.active = true; self.maximumAudioGap = 0; self.maximumVideoGap = 0; self.audioSamples = 0; self.clockCorrections = 0; self.clockOffset = 0
-            self.lock.unlock()
+            self.lock.lock(); self.active = true; self.lock.unlock()
         }
     }
     func recordEvent(_ kind: String, _ detail: String) {
@@ -139,9 +128,6 @@ final class CaptureSegmentWriter: @unchecked Sendable {
             let time = sample.presentationTimeStamp
             guard time.isValid, !lastVideo.isValid || time > lastVideo else { return }
             let gap = lastVideo.isValid ? (time - lastVideo).seconds : 0
-            if lastVideo.isValid {
-                lock.lock(); maximumVideoGap = max(maximumVideoGap, gap); lock.unlock()
-            }
             // A slow encoder can drop video while audio remains continuous.
             // Preserve timestamps; do not pretend the missing frames existed.
             guard video.isReadyForMoreMediaData else { return }
@@ -195,12 +181,7 @@ final class CaptureSegmentWriter: @unchecked Sendable {
         audioHint = sample.formatDescription
         guard includesMicrophone, destination != nil, !closing else { return }
         if let format = audioHint.flatMap({ CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }), format.mSampleRate > 0 {
-            let time = sample.presentationTimeStamp
-            lock.lock()
-            if lastAudioEnd.isValid { maximumAudioGap = max(maximumAudioGap, (time - lastAudioEnd).seconds) }
-            audioSamples += Int64(sample.numSamples)
-            lock.unlock()
-            lastAudioEnd = time + CMTime(seconds: Double(sample.numSamples) / format.mSampleRate, preferredTimescale: 48000)
+            lastAudioEnd = sample.presentationTimeStamp + CMTime(seconds: Double(sample.numSamples) / format.mSampleRate, preferredTimescale: 48000)
             #if DEBUG
             reportProbeEnd(lastAudioEnd, offset: 8)
             #endif
@@ -271,9 +252,6 @@ final class CaptureSegmentWriter: @unchecked Sendable {
             if readyAudio.isEmpty {
                 do { readyAudio = try normalizer?.process(pendingAudio.removeFirst(), endingAt: finishing ? requestedEnd : nil) ?? [] }
                 catch { finishFailure = error; finish(error); return }
-                lock.lock()
-                clockCorrections = normalizer?.clockCorrections ?? 0; clockOffset = normalizer?.maximumClockOffset ?? 0
-                lock.unlock()
             }
             if !readyAudio.isEmpty && !audio.append(readyAudio.removeFirst()) { finish(writer.error ?? ProjectError.invalidMedia); return }
         }

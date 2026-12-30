@@ -75,7 +75,7 @@ Floating offers **Rectangle / Circle** controls. Circle stays round in either or
 - Public UI tests: open microphone panel, change/reset recording gain during a take; select every layout, drag divider, resize/reposition inset, swap, close/reopen controls, rotate idle and preserve framing while recording/paused.
 - Physical iPhone 14: inspect both live feeds and saved movies for Floating, Side by side and Top and bottom; swap/drag during recording; audio continuity, frame timing, Stop/Pause/Resume, leave/re-enter mode, and return to single-camera 1080p/4K/SDR/HDR and live effects as applicable.
 - Physical iPhone 17 Pro: confirm supported pairs and front-sensor geometry; preserve the working single-camera Front ultrawide portrait/landscape modes.
-- Follow docs/CAMERA-QA.md: back up manifests/preferences before diagnostics; use isolated test footage; retain actual screen captures, saved-frame samples, metrics and final revision. A successful build or simulator fixture is not hardware acceptance.
+- Follow docs/CAMERA-QA.md: back up manifests/preferences before diagnostics; use isolated test footage; retain actual screen captures, saved-frame samples and final revision. A successful build or simulator fixture is not hardware acceptance.
 - Install in place and compare project inventories/manifests/preferences. Restore preferences changed by diagnostics.
 
 ## Platform references

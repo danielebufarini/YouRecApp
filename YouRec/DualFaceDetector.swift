@@ -12,7 +12,6 @@ final class DualFaceDetector {
     private var busy = false, generation = 0
     private var lastSubmit = -Double.infinity
     private(set) var targets = [DualFaceTarget(), DualFaceTarget()]
-    private(set) var detections = [0, 0], errors = 0
     init(mediaQueue: DispatchQueue) { self.mediaQueue = mediaQueue }
     func reset() { generation += 1; targets = [.init(), .init()]; lastSubmit = -.infinity }
     func submit(_ images: @autoclosure () -> [CIImage], time: Double, maximumSide: CGFloat = 512) {
@@ -22,7 +21,7 @@ final class DualFaceDetector {
         let token = generation
         let inputs = images()
         worker.async {
-            var boxes: [[CGRect]] = [], failures = 0
+            var boxes: [[CGRect]] = []
             for input in inputs {
                 let found: [CGRect] = autoreleasepool {
                     do {
@@ -33,19 +32,15 @@ final class DualFaceDetector {
                             let r = $0.boundingBox
                             return CGRect(x: r.minX, y: 1-r.maxY, width: r.width, height: r.height)
                         }
-                    } catch { failures += 1; return [] }
+                    } catch { return [] }
                 }
                 boxes.append(found)
             }
-            let result = boxes, failureCount = failures
+            let result = boxes
             self.mediaQueue.async {
                 self.busy = false
                 guard token == self.generation else { return }
-                self.errors += failureCount
-                for i in result.indices {
-                    self.targets[i].observe(result[i], at: time)
-                    if !result[i].isEmpty { self.detections[i] += 1 }
-                }
+                for i in result.indices { self.targets[i].observe(result[i], at: time) }
             }
         }
     }

@@ -989,7 +989,6 @@ func autoBackgroundExportTests(_ root: URL) async throws {
         }
         project.commit(edit)
         let name = crop ? "Fill" : "Plain"
-        let started = Date()
         let preview = try await MediaRenderer.timeline(project: project, folder: folder, effectPreparation: .cached)
         try require(!preview.effectAnalysisPending, "Auto Background is immediately editable with " + name)
         let checkpoint = ExportCheckpoint(folder: folder)
@@ -999,7 +998,7 @@ func autoBackgroundExportTests(_ root: URL) async throws {
         _ = try await MediaRenderer.render(project: project, folder: folder, destination: output, checkpoint: checkpoint) { event in
             trace.record(event)
             if event.step != .picture && event.fraction == event.step.range.lowerBound {
-                print("Auto Background", name, event.title, "after", Int(Date().timeIntervalSince(started)), "s")
+                print("Auto Background", name, event.title)
             }
         }
         let result = AVURLAsset(url: output)
@@ -1015,7 +1014,7 @@ func autoBackgroundExportTests(_ root: URL) async throws {
         try require(trace.values.contains { $0.step == .picture && $0.fraction > $0.step.range.lowerBound && $0.fraction < $0.step.range.upperBound }, "Video encoding reports progress")
         let caches = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
         try require(!caches.contains { $0.pathExtension == "bin" }, "Export never materializes a movie-length mask sidecar")
-        print("PASS: Auto Background", name, length, "seconds of picture and sound,", Int(Date().timeIntervalSince(started)), "s to export", output.path)
+        print("PASS: Auto Background", name, length, "seconds of picture and sound", output.path)
     }
 }
 

@@ -71,7 +71,7 @@ extension CoreTests {
         // Reuse one loaded engine after real inference, flush, reset and prepare.
         // This exercises heap reuse, which a fresh-process comparison cannot cover.
         let engine = DeepFilterNetEngine(modelDirectory: model)
-        _ = try engine.prepare()
+        try engine.prepare()
         func render() throws -> [Float] {
             var output: [Float] = []
             for start in stride(from: 0, to: frames, by: 480) {
@@ -90,7 +90,7 @@ extension CoreTests {
         catch CoreMLEngineError.streamFinished {}
         try engine.reset()
         let afterReset = try render()
-        _ = try engine.prepare()
+        try engine.prepare()
         let afterPrepare = try render()
         try require(first == afterReset && first == afterPrepare, "Reset and repeated prepare clear all recurrent and DSP state")
         try engine.reset()
@@ -139,7 +139,7 @@ extension CoreTests {
         let dsp = model.appendingPathComponent("DeepFilterNet3-DSP.json")
         var dspBytes = try Data(contentsOf: dsp); dspBytes.append(32) // valid JSON, wrong identity
         try dspBytes.write(to: damaged.appendingPathComponent(dsp.lastPathComponent))
-        do { _ = try DeepFilterNetEngine(modelDirectory: damaged).prepare(); throw NSError(domain: "Missing model integrity check", code: 1) }
+        do { try DeepFilterNetEngine(modelDirectory: damaged).prepare(); throw NSError(domain: "Missing model integrity check", code: 1) }
         catch CoreMLEngineError.modelIntegrityMismatch {}
 
         var project = Project(title: "Model identity persistence")
@@ -175,11 +175,11 @@ func audioFilterAudit(root: URL) async throws {
     func difference(_ a: [Float], _ b: [Float]) -> Double { rms(zip(a, b).map { $0 - $1 }) / max(1e-12, rms(b)) }
     func saveReport() throws { try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: root.appendingPathComponent("audio-audit-report.json"), options: .atomic) }
     func process(_ input: URL, _ name: String, _ effects: [AudioEffect]) throws -> [Float] {
-        let url = folder.appendingPathComponent(name + ".caf"), start = ProcessInfo.processInfo.systemUptime
+        let url = folder.appendingPathComponent(name + ".caf")
         let peak = try OfflineAudioPipeline.process(input: input, effects: effects, output: url) { _ in }
         let output = try read(url), original = try read(input)
         try require(output.count == original.count, "\(name) preserves duration")
-        report[name] = ["seconds": ProcessInfo.processInfo.systemUptime - start, "rmsDBFS": db(rms(output)), "peak": peak, "relativeChangeDB": db(difference(output, original)), "output": url.path]
+        report[name] = ["rmsDBFS": db(rms(output)), "peak": peak, "relativeChangeDB": db(difference(output, original)), "output": url.path]
         try saveReport(); print("AUDIO AUDIT: \(name) \(report[name]!)")
         return output
     }

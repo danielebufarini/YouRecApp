@@ -29,7 +29,6 @@ struct DualCameraPair: Identifiable {
     let first: AVCaptureDevice
     let second: AVCaptureDevice
     var id: String { first.uniqueID + "|" + second.uniqueID }
-    var title: String { Self.name(first) + " + " + Self.name(second) }
     static func name(_ device: AVCaptureDevice) -> String {
         let lens = device.deviceType == .builtInUltraWideCamera ? "ultrawide" : device.deviceType == .builtInTelephotoCamera ? "tele" : "main"
         return (device.position == .front ? "Front " : "Rear ") + lens
@@ -51,7 +50,6 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     // Sensors have different frame phases. Match within half a frame, retaining
     // at most 8 samples per feed to cover the Standard stabilization delay.
     private var pending: [[(pixel: CVPixelBuffer, time: CMTime)]] = [[], []]
-    private var latest: [(pixel: CVPixelBuffer, time: CMTime)?] = [nil, nil]
     private let context = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var pool: CVPixelBufferPool?
@@ -64,14 +62,12 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     private lazy var faceDetector = DualFaceDetector(mediaQueue: mediaQueue)
     private var followFraming = [DualCameraLayout.Framing(), DualCameraLayout.Framing()]
     private var lastFrameTime = -Double.infinity, lastFollowPublish = -Double.infinity
-    private var maximumSkew = 0.0, maximumLatency = 0.0
     private var mirrorRecording = false
     private var mirrorPreview = true
     private var front = [false, true]
     private var canvas = CGSize(width: 1080, height: 1920)
     private(set) var frameAngle: CGFloat = 90 // media queue
     private var interfaceOrientation: UIInterfaceOrientation = .portrait
-    private var accepted = 0, dropped = 0
     #if DEBUG
     private var probePair: (record: CVPixelBuffer, preview: CVPixelBuffer, layout: DualCameraLayout, front: [Bool], mirrors: [Bool])?
     func probeImages(prefix: URL) throws -> [String: Any] {
@@ -163,7 +159,7 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             session.commitConfiguration()
             guard session.hardwareCost <= 1 else { throw Failure("This camera pair exceeds this iPhone’s recording budget. Choose another pair.") }
             self.pair = pair
-            mediaQueue.sync { front = [pair.first.position == .front, pair.second.position == .front]; failed = false; accepted = 0; dropped = 0; maximumSkew = 0; maximumLatency = 0 }
+            mediaQueue.sync { front = [pair.first.position == .front, pair.second.position == .front]; failed = false }
             orient(orientation, canvas: canvas)
         } catch {
             if session.inputs.count < 2 || connections.count < 2 { session.commitConfiguration() }
@@ -191,9 +187,9 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             self.layout = layout; self.mirrorRecording = recordingMirrored; self.mirrorPreview = previewMirrored; self.followsFace = followFace
         }
     }
-    func start() { mediaQueue.sync { active = true; failed = false; latest = [nil, nil]; pending = [[], []]; faceDetector.reset(); lastFrameTime = -.infinity }; session.startRunning() }
+    func start() { mediaQueue.sync { active = true; failed = false; pending = [[], []]; faceDetector.reset(); lastFrameTime = -.infinity }; session.startRunning() }
     var isDelivering: Bool { session.isRunning && mediaQueue.sync { active && !failed } }
-    func stop() { mediaQueue.sync { active = false; latest = [nil, nil]; pending = [[], []]; pool = nil; faceDetector.reset() }; if session.isRunning { session.stopRunning() } }
+    func stop() { mediaQueue.sync { active = false; pending = [[], []]; pool = nil; faceDetector.reset() }; if session.isRunning { session.stopRunning() } }
     func shutdown() {
         stop(); session.beginConfiguration()
         for connection in session.connections { session.removeConnection(connection) }
@@ -210,23 +206,18 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         let host = CMClockGetHostTimeClock()
         let time = session.synchronizationClock.map { CMSyncConvertTime(sample.presentationTimeStamp, from: $0, to: host) } ?? sample.presentationTimeStamp
         pending[index].append((pixel, time))
-        if pending[index].count > 8 { pending[index].removeFirst(); dropped += 1 }
+        if pending[index].count > 8 { pending[index].removeFirst() }
         while let a = pending[0].first, let b = pending[1].first {
             let action = DualFramePairing.action(first: a.time.seconds, second: b.time.seconds)
-            if action != 0 { pending[action == -1 ? 0 : 1].removeFirst(); dropped += 1; continue }
+            if action != 0 { pending[action == -1 ? 0 : 1].removeFirst(); continue }
             pending[0].removeFirst(); pending[1].removeFirst()
             compose([a.pixel, b.pixel], times: [a.time, b.time])
         }
     }
-    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) { dropped += 1 }
     private func compose(_ pixels: [CVPixelBuffer], times: [CMTime]) {
         guard !failed else { return }
-        let host = CMClockGetHostTimeClock()
         let time = times[0]
-        let skew = abs((times[0]-times[1]).seconds)
-        guard skew < 1.0/30+0.001 else { dropped += 1; return }
-        maximumSkew = max(maximumSkew, skew); maximumLatency = max(maximumLatency, (CMClockGetTime(host)-time).seconds)
-        latest = [(pixels[0], times[0]), (pixels[1], times[1])]
+        guard abs((times[0]-times[1]).seconds) < 1.0/30+0.001 else { return }
         // Rotate the feeds before fitting each slot. Core Image folds this into
         // the existing composite render; no full-size intermediate is needed.
         let feeds = pixels.enumerated().map { index, pixel -> CIImage in
@@ -267,7 +258,7 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             #if DEBUG
             probePair = (recorded, preview, renderLayout, front, [mirrorRecording, mirrorPreview])
             #endif
-            accepted += 1; onFrame?(composed, preview)
+            onFrame?(composed, preview)
         } catch { fail(error.localizedDescription) }
     }
     private func fail(_ message: String) { guard !failed else { return }; failed = true; onFailure?(message) }
@@ -306,19 +297,6 @@ final class MultiCameraCapture: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
         context.render(image, to: buffer, bounds: bounds, colorSpace: colorSpace)
         return buffer
-    }
-    func metrics() -> [String: Any] {
-        var result: [String: Any] = ["hardwareCost": session.hardwareCost, "systemPressureCost": session.systemPressureCost, "pair": pair?.title ?? "", "formats": session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device.activeFormat.description }, "angles": connections.map(\.videoRotationAngle)]
-        result["stabilization"] = connections.map { ["preferred": $0.preferredVideoStabilizationMode.rawValue, "active": $0.activeVideoStabilizationMode.rawValue] }
-        mediaQueue.sync {
-            result["frames"] = accepted; result["drops"] = dropped; result["canvas"] = [canvas.width, canvas.height]; result["delivered"] = latest.map { $0.map { [CVPixelBufferGetWidth($0.pixel), CVPixelBufferGetHeight($0.pixel)] } ?? [] }
-            result["maximumSkew"] = maximumSkew; result["maximumDeliveryLatency"] = maximumLatency
-            result["followFace"] = followsFace; result["faceDetections"] = faceDetector.detections; result["faceErrors"] = faceDetector.errors
-            result["faceTargets"] = faceDetector.targets.map { target in target.box.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [] }
-            result["faceAges"] = faceDetector.targets.map { lastFrameTime-$0.seenAt }.map { $0.isFinite ? $0 : -1 }
-            result["framing"] = followFraming.map { [$0.x, $0.y, $0.zoom] }
-        }
-        return result
     }
     func stabilizationSummary() -> String {
         guard let pair, connections.count == 2 else { return "" }

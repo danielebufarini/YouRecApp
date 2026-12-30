@@ -85,10 +85,9 @@ func stabilizationTests(root: URL) async throws {
     let source = SourceMedia(filename: "shake.mp4", duration: duration); project.append(source)
     let clip = project.edit.clips[0]
     let originalHash = try await SourceMediaCache.shared.fingerprint(input)
-    let started = Date()
     let measured = try await VideoStabilizer.shared.analysis(source: source, clip: clip, folder: folder)
     try require(measured.trackingFraction > 0.9, "Most fixture frames track successfully")
-    print("STABILIZATION: analyzed \(duration) seconds in \(Date().timeIntervalSince(started)) seconds, \(measured.trackingFraction * 100)% tracked")
+    print("STABILIZATION: analyzed \(duration) seconds of video, \(measured.trackingFraction * 100)% tracked")
     let cached = try await VideoStabilizer.shared.analysis(source: source, clip: clip, folder: folder)
     try require(cached.samples.count == measured.samples.count, "Cached analysis is reusable")
     var state = project.edit; state.clips[0].stabilization = clip.stabilizing(.standard); project.commit(state)

@@ -221,7 +221,7 @@ enum StabilizationDiagnostics {
             let duration = try await AVURLAsset(url: input).load(.duration).seconds
             let source = SourceMedia(filename: "shake.mp4", duration: duration)
             var project = Project(title: "Stabilization diagnostic"); project.append(source)
-            let clip = project.edit.clips[0], start = Date()
+            let clip = project.edit.clips[0]
             var edit = project.edit; edit.clips[0].stabilization = clip.stabilizing(.standard); project.commit(edit)
             guard let receipt = EffectApplicationReceipt(project: project, tool: .stabilize) else { throw ProjectError.invalidDocument }
             try receipt.save(in: folder)
@@ -242,7 +242,6 @@ enum StabilizationDiagnostics {
                   let item = editor.player.currentItem, let composition = item.videoComposition,
                   let picture = composition.instructions.first as? VideoToolInstruction,
                   let path = picture.stabilization, !path.samples.isEmpty else { throw ProjectError.invalidMedia }
-            report["applicationSeconds"] = Date().timeIntervalSince(start)
             report["instructionCount"] = composition.instructions.count
             report["corrections"] = path.samples.count
             let images = AVAssetImageGenerator(asset: item.asset); images.videoComposition = composition
@@ -261,23 +260,18 @@ enum StabilizationDiagnostics {
             editor.pause()
             report["playbackAdvanced"] = editor.player.currentTime().seconds - midpoint
             guard editor.player.currentTime().seconds >= midpoint + 0.25 else { throw ProjectError.invalidMedia }
-            let lookupStart = Date()
             let analysis = try await VideoStabilizer.shared.analysis(source: source, clip: clip, folder: folder)
-            report["analysisLookupSeconds"] = Date().timeIntervalSince(lookupStart)
             report["duration"] = duration; report["trackedFraction"] = analysis.trackingFraction
             let plan = try await VideoStabilizer.shared.plan(source: source, clip: project.edit.clips[0], folder: folder)!
             report["cropZoom"] = plan.zoom
             let output = folder.appendingPathComponent("stabilized-" + UUID().uuidString + ".mp4")
-            let renderStart = Date()
             _ = try await MediaRenderer.render(project: project, folder: folder, destination: output) { _ in }
-            report["renderSeconds"] = Date().timeIntervalSince(renderStart); report["output"] = output.lastPathComponent
+            report["output"] = output.lastPathComponent
             let exported = AVURLAsset(url: output)
             report["exportDuration"] = try await exported.load(.duration).seconds
             report["audioTracks"] = try await exported.loadTracks(withMediaType: .audio).count
             let split = TimelineEditing.split(project.edit, at: duration / 2)
-            let splitStart = Date()
             _ = try await VideoStabilizer.shared.plan(source: source, clip: split.clips[1], folder: folder)
-            report["splitPlanSeconds"] = Date().timeIntervalSince(splitStart)
             report["success"] = true
         } catch { report["success"] = false; report["error"] = error.localizedDescription }
         if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {

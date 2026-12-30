@@ -796,7 +796,7 @@ enum CropDiagnostics {
             retryModel.retry(); try await wait(retryModel)
             try check(retryModel.originalCanvas == CGSize(width: 1920, height: 1080) && retryModel.canApply, "Retry did not reload the original canvas")
             retryModel.stop()
-            let output = folder.appendingPathComponent("crop-" + UUID().uuidString + ".mp4"), started = Date()
+            let output = folder.appendingPathComponent("crop-" + UUID().uuidString + ".mp4")
             _ = try await MediaRenderer.render(project: reopened, folder: folder, destination: output) { _ in }
             let asset = AVURLAsset(url: output), exported = try await asset.load(.duration).seconds
             let video = try await asset.loadTracks(withMediaType: .video).first!, size = try await video.load(.naturalSize)
@@ -825,7 +825,7 @@ enum CropDiagnostics {
             try snapshot.pngData()?.write(to: folder.appendingPathComponent("framing.png"))
             try check(framingError < 8, "Framing canvas differs from actual export: \(framingError)")
             report = ["success": true, "duration": exported, "width": size.width, "height": size.height,
-                      "renderSeconds": Date().timeIntervalSince(started), "output": output.lastPathComponent,
+                      "output": output.lastPathComponent,
                       "audioTracks": try await asset.loadTracks(withMediaType: .audio).count,
                       "selectedRange": true, "previewBeforeEdit": true, "reopenAndRemove": true, "neutralRangeUnchanged": true,
                       "mixedGeometryCentrePreserved": true, "edgePositionRemainsVisible": true, "atomicFrameGeometry": true, "geometryRetry": true, "framingPixelError": framingError]

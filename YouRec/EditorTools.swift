@@ -1887,9 +1887,8 @@ enum EditorToolsDiagnostics {
             try check(reopened.edit.clips.flatMap { $0.pauses?.candidates ?? [] }.filter { !$0.enabled }.count == 1, "Kept pause was lost on reopening")
             pauses.stop(); speed.stop(); report["keptPauseSurvivedPaddingAndReopen"] = true
             let output = folder.appendingPathComponent("tools-" + UUID().uuidString + ".mp4")
-            let start = Date()
             _ = try await MediaRenderer.render(project: reopened, folder: folder, destination: output) { _ in }
-            report["renderSeconds"] = Date().timeIntervalSince(start); report["output"] = output.lastPathComponent
+            report["output"] = output.lastPathComponent
             let asset = AVURLAsset(url: output)
             let exported = try await asset.load(.duration).seconds
             try check(abs(exported - reopened.edit.duration) < 0.05, "Combined export duration differs from timeline")
@@ -1980,7 +1979,6 @@ enum EditorToolsDiagnostics {
             try await wait("Before audition restores", seconds: 8) { !model.auditioningPause }
             try check(Date().timeIntervalSince(began) > 3.5, "Before audition truncated the long pause")
             try check(abs(model.position - beforeAnchor) < 0.001, "Before audition did not restore position")
-            report["beforeAuditionSeconds"] = Date().timeIntervalSince(began)
             model.auditionPause(); model.auditionPause()
             try await Task.sleep(for: .milliseconds(300))
             try check(!model.auditioningPause && !model.playing, "Quick Stop raced the pending seek")

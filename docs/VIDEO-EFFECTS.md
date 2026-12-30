@@ -181,10 +181,11 @@ preservation, keyframes, repeatability and no-op intensity. Compare golden GPU
 frames and two independent renders. Use synthetic fixtures plus authorized local
 footage; no copyrighted reference clips are downloaded. Skin hue tests cover
 three tones (≤8° drift). Key matte tests cover mixed pixels, wrinkles and holdouts.
-Measure static-shot stability and 30-second sustained recording, CPU/GPU/memory,
-thermals, selected effect combinations and fallbacks on the 14. 17 verification
-is separate; an unavailable 15 Pro cannot be claimed tested. Decode/frame equality
-is distinguished from container bytes, which include changing export metadata.
+Check static-shot stability, sustained recording, selected effect combinations and
+fallbacks on the 14. The app has no built-in profiler: use Instruments for CPU, GPU,
+memory and thermal load. 17 verification is separate; an unavailable 15 Pro cannot
+be claimed tested. Decode/frame equality is distinguished from container bytes,
+which include changing export metadata.
 
 ## Licensing and references
 

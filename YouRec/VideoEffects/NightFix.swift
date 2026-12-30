@@ -365,12 +365,7 @@ import UIKit
         let documents=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
         let root=documents.appendingPathComponent("NightFixDiagnostics-"+UUID().uuidString)
         var report:[String:Any]=["status":"running","started":Date().description]
-        var peak:UInt64=0,lastProgress = -1.0
-        func memory()->UInt64 {
-            var info=task_vm_info_data_t(),count=mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size/MemoryLayout<integer_t>.size)
-            let code=withUnsafeMutablePointer(to:&info) {p in p.withMemoryRebound(to:integer_t.self,capacity:Int(count)) {task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&count)}}
-            return code==KERN_SUCCESS ? info.phys_footprint : 0
-        }
+        var lastProgress = -1.0
         func save() {if let data=try? JSONSerialization.data(withJSONObject:report,options:[.prettyPrinted,.sortedKeys]) {try? data.write(to:root.appendingPathComponent("report.json"),options:.atomic)}}
         func check(_ value:Bool,_ message:String)throws {if !value {throw NSError(domain:"NightFixQA",code:1,userInfo:[NSLocalizedDescriptionKey:message])}}
         RecordingAppDelegate.keepAwake("night-fix-qa",active:true);defer {RecordingAppDelegate.keepAwake("night-fix-qa",active:false)}
@@ -385,33 +380,30 @@ import UIKit
             // Cold per-mode caches, same real input. Fast must never defer work.
             for mode in [NightFixMode.fast,.medium] {
                 edit.clips[0].videoEffects![0].set("mode",.choice(mode.rawValue));project.commit(edit)
-                let start=Date(),quick=try await MediaRenderer.timeline(project:project,folder:root,effectPreparation:.cached)
+                let quick=try await MediaRenderer.timeline(project:project,folder:root,effectPreparation:.cached)
                 if mode == .fast {try check(!quick.effectAnalysisPending,"Fast unexpectedly schedules temporal preparation")}
                 let prepared=try await MediaRenderer.timeline(project:project,folder:root)
-                report[mode.rawValue+"PrepareSeconds"]=Date().timeIntervalSince(start)
                 try check(!prepared.effectAnalysisPending,"Mode left preparation pending")
                 let generator=AVAssetImageGenerator(asset:prepared.composition);generator.videoComposition=prepared.videoComposition
                 let frame=try await generator.image(at:CMTime(seconds:duration/2,preferredTimescale:240000)).image
                 try UIImage(cgImage:frame).pngData()?.write(to:root.appendingPathComponent(mode.rawValue+".png"))
-                let exportStart=Date(),file=root.appendingPathComponent(mode.rawValue+".mp4")
+                let file=root.appendingPathComponent(mode.rawValue+".mp4")
                 _=try await MediaRenderer.render(project:project,folder:root,destination:file,progress:{_ in})
-                report[mode.rawValue+"ExportSeconds"]=Date().timeIntervalSince(exportStart)
                 let output=AVURLAsset(url:file),length=try await output.load(.duration).seconds,audio=try await output.loadTracks(withMediaType:.audio)
                 try check(abs(length-duration)<0.04 && !audio.isEmpty,"Mode changed timing or lost audio")
-                peak=max(peak,memory());save()
+                save()
             }
             edit.clips[0].videoEffects![0].set("mode",.choice("Precise"));project.commit(edit)
-            let begin=Date()
             let media=try await MediaRenderer.timeline(project:project,folder:root,videoProgress:{p in Task {@MainActor in
-                peak=max(peak,memory());if p-lastProgress>0.05 {lastProgress=p;report["progress"]=p;report["peakBytes"]=peak;save()}
+                if p-lastProgress>0.05 {lastProgress=p;report["progress"]=p;save()}
             }})
-            report["prepareSeconds"]=Date().timeIntervalSince(begin);report["framesPrepared"]=Int((duration*30).rounded());peak=max(peak,memory())
+            report["framesPrepared"]=Int((duration*30).rounded())
             try check(!media.effectAnalysisPending,"Final preparation is incomplete")
             let gen=AVAssetImageGenerator(asset:media.composition);gen.videoComposition=media.videoComposition
             gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
             for (n,t) in [0.25,duration/2,max(0,duration-0.25)].enumerated() {
                 let image=try await gen.image(at:CMTime(seconds:t,preferredTimescale:240000)).image
-                try UIImage(cgImage:image).pngData()?.write(to:root.appendingPathComponent("default-\(n).png"));peak=max(peak,memory())
+                try UIImage(cgImage:image).pngData()?.write(to:root.appendingPathComponent("default-\(n).png"))
             }
             let rawGenerator=AVAssetImageGenerator(asset:asset);rawGenerator.appliesPreferredTrackTransform=true
             let rawFrame=try await rawGenerator.image(at:CMTime(seconds:duration/2,preferredTimescale:240000)).image
@@ -419,11 +411,10 @@ import UIKit
             let first=root.appendingPathComponent("default.mp4")
             _=try await MediaRenderer.render(project:project,folder:root,destination:first,progress:{_ in})
             edit=project.edit;edit.clips[0].videoEffects![0].set("brightness",.number(6));edit.clips[0].videoEffects![0].set("reduction",.number(3));project.commit(edit)
-            let reconfigure=Date(),strong=try await MediaRenderer.timeline(project:project,folder:root)
-            report["reconfigureSeconds"]=Date().timeIntervalSince(reconfigure)
+            let strong=try await MediaRenderer.timeline(project:project,folder:root)
             let sg=AVAssetImageGenerator(asset:strong.composition);sg.videoComposition=strong.videoComposition
             let still=try await sg.image(at:CMTime(seconds:duration/2,preferredTimescale:240000)).image
-            try UIImage(cgImage:still).pngData()?.write(to:root.appendingPathComponent("strong.png"));peak=max(peak,memory())
+            try UIImage(cgImage:still).pngData()?.write(to:root.appendingPathComponent("strong.png"))
             let second=root.appendingPathComponent("strong.mp4")
             _=try await MediaRenderer.render(project:project,folder:root,destination:second,progress:{_ in})
             for output in [first,second] {
@@ -434,7 +425,7 @@ import UIKit
             }
             let sourceHash=try await SourceMediaCache.shared.fingerprint(root.appendingPathComponent("source.mov"))
             try check(sourceHash==checksum,"Original source changed")
-            report["duration"]=duration;report["peakBytes"]=peak;report["sourceSHA256"]=checksum;report["status"]="passed"
+            report["duration"]=duration;report["sourceSHA256"]=checksum;report["status"]="passed"
         } catch {report["status"]="failed";report["error"]=String(describing:error)}
         save()
     }
